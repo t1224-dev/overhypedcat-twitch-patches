@@ -45,7 +45,7 @@ lock and a few player options.
   which the app says when it next starts.
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.0.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/tag/v1.0.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;10 patches total
+> **[v1.0.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/tag/v1.0.1)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;10 patches total
 <details open>
 <summary>Twitch&nbsp;&nbsp;•&nbsp;&nbsp;10 patches</summary>
 <br>

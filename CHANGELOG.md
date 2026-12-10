@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.0...v1.0.1) (2026-12-10)
+
+### Bug Fixes
+
+* **twitch:** keep danmaku under the player UI ([abe35ea](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/abe35eab25a5f1cf4730d1725dc0e57f8f32e8d0))
+* **twitch:** keep danmaku under the player UI ([#2](https://github.com/t1224-dev/overhypedcat-twitch-patches/issues/2)) ([d78003b](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/d78003bd69721c24e35b0051eb5f114b9f21f3f6))
+
 ## 1.0.0 (2026-12-10)
 
 ### ⚠ BREAKING CHANGES
