@@ -11,6 +11,7 @@ import android.view.ViewTreeObserver;
 import java.lang.ref.WeakReference;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.danmaku.DanmakuOverlay;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.settings.PlayerOptionsSection;
 
@@ -148,7 +149,10 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
                 }
                 try {
                     PlayerOptionsSection.scan(activity, root);
-                    if (main) PlayerOverlay.scan(activity, root);
+                    if (main) {
+                        PlayerOverlay.scan(activity, root);
+                        DanmakuOverlay.scan(activity, root);
+                    }
                 } catch (Throwable t) {
                     PlayerOptionsSection.failed(t);
                 }

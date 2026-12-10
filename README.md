@@ -25,6 +25,14 @@ lock and a few player options.
   unlocked stream keeps its quality through player reloads and ad breaks.
 - **Highest quality.** Every stream starts at its highest quality instead of Auto; a quality picked by hand
   afterwards stays.
+- **Danmaku chat.** Live chat flows across the video as comments, niconico style, switched in the
+  video player's Options. The chat is read anonymously over Twitch IRC (no account, nothing is
+  posted), so it works logged out; deleted messages and timed-out users' comments are removed.
+  To keep the original Twitch installed next to the patched copy, also apply Morphe's universal
+  **Clone app** patch (it changes the package name, by default to `tv.twitch.android.app.morphe`;
+  turn on its *Update permissions* and *Update providers* options) and this bundle's
+  **Twitch-Next app name** patch, which names the copy "Twitch-Next" on the launcher. The clone
+  has its own data and login; push notifications, App Links and Play billing may not work in it.
 - **Screen lock.** In full screen, a padlock in the player's controls hides them at once and ignores touches until
   the screen is tapped three times. The screen stays horizontal while locked.
 - **Switches and settings.** Each feature is switched in the video player's Options, under **Patches**, in every

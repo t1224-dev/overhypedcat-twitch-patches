@@ -23,4 +23,8 @@ public final class Included {
     public static boolean highestQuality() {
         return false;
     }
+
+    public static boolean danmakuChat() {
+        return false;
+    }
 }
