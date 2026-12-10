@@ -27,7 +27,7 @@ lock and a few player options.
   afterwards stays.
 - **Danmaku chat.** Live chat flows across the video as comments, niconico style, switched in the
   video player's Options. The chat is read anonymously over Twitch IRC (no account, nothing is
-  posted), so it works logged out; deleted messages and timed-out users' comments are removed.
+  posted), so it works logged out. Live streams only; VOD chat replay is not shown. Deleted messages and timed-out users' comments are removed.
   To keep the original Twitch installed next to the patched copy, also apply Morphe's universal
   **Clone app** patch (it changes the package name, by default to `tv.twitch.android.app.morphe`;
   turn on its *Update permissions* and *Update providers* options) and this bundle's
