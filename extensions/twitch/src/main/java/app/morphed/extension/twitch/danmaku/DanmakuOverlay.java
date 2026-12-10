@@ -30,10 +30,17 @@ public final class DanmakuOverlay {
 
     private static int testIdKey;
 
+    /** Rows of the player's Options sheet: any of them on screen means the sheet is open. */
+    private static final String[] OPTIONS_ROWS = {"playback-audio-only", "playback-video-stats",
+            "playback-ad-stats", "playback-captions-settings", "playback-landscape-alerts",
+            "playback-pip-auto-popout"};
+
     private final Activity activity;
     private final ViewGroup decor;
     private final DanmakuView view;
     private String channel;
+    private boolean optionsOpen;
+    private int nativeOptionsId;
 
     private DanmakuOverlay(Activity activity) {
         this.activity = activity;
@@ -53,6 +60,9 @@ public final class DanmakuOverlay {
             @Override
             public void run() {
                 if (!view.isAttachedToWindow()) return;
+                // The overlay sits on the decor, above the player's own UI: while the Options
+                // sheet is open the comments would flow over the settings, so they wait.
+                optionsOpen = optionsOpen();
                 DanmakuChat.sync();
                 String now = PatchSettings.watchingChannel();
                 if (channel == null ? now != null : !channel.equals(now)) {
@@ -102,7 +112,7 @@ public final class DanmakuOverlay {
 
     private void followSafely() {
         try {
-            if (!Included.danmakuChat() || !PatchSettings.danmakuChat()) {
+            if (!Included.danmakuChat() || !PatchSettings.danmakuChat() || optionsOpen) {
                 view.setVideoRect(null);
                 return;
             }
@@ -117,12 +127,49 @@ public final class DanmakuOverlay {
         View area = findByName(root, null);
         if (area == null) area = largestSurface(root, null);
         if (area == null || area.getWidth() == 0 || area.getHeight() == 0) return null;
-        int[] at = new int[2];
+        // The part of the video actually on screen, after clipping by its parents: a sheet or
+        // the chat pushing the player must not leave comments flowing where the video is not.
+        Rect visible = new Rect();
+        if (!area.getGlobalVisibleRect(visible) || visible.isEmpty()) return null;
         int[] decorAt = new int[2];
-        area.getLocationOnScreen(at);
         activity.getWindow().getDecorView().getLocationOnScreen(decorAt);
-        return new Rect(at[0] - decorAt[0], at[1] - decorAt[1],
-                at[0] - decorAt[0] + area.getWidth(), at[1] - decorAt[1] + area.getHeight());
+        visible.offset(-decorAt[0], -decorAt[1]);
+        return visible;
+    }
+
+    /** Whether the player's Options sheet (React Native or native) is open over the video. */
+    private boolean optionsOpen() {
+        try {
+            if (nativeOptionsId == 0) {
+                nativeOptionsId = activity.getResources().getIdentifier(
+                        "options_scrollview", "id", activity.getPackageName());
+                if (nativeOptionsId == 0) nativeOptionsId = -1;
+            }
+            if (nativeOptionsId > 0) {
+                View sheet = decor.findViewById(nativeOptionsId);
+                if (sheet != null && sheet.isShown() && sheet.getWidth() > 0) return true;
+            }
+            return hasOptionsRow(decor);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean hasOptionsRow(View view) {
+        if (view == this.view || view.getVisibility() != View.VISIBLE) return false;
+        String name = nameOf(view);
+        if (name != null) {
+            for (String row : OPTIONS_ROWS) {
+                if (row.equals(name)) return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasOptionsRow(group.getChildAt(i))) return true;
+            }
+        }
+        return false;
     }
 
     private static View findByName(View view, View skip) {
