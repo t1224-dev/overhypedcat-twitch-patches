@@ -96,6 +96,9 @@ public final class TwitchIrc {
             trailing = params.substring(1);
             params = "";
         }
+        // Server lines carry a prefix (":tmi.twitch.tv RECONNECT") and no room.
+        if (command.equals("PING")) return new Event(Event.Kind.PING, null, null);
+        if (command.equals("RECONNECT")) return new Event(Event.Kind.RECONNECT, null, null);
         String room = params.startsWith("#") ? params.substring(1) : params;
         if (!channel.equalsIgnoreCase(room)) return Event.none();
 
