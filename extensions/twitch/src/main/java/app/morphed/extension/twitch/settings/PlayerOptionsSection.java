@@ -54,7 +54,8 @@ public final class PlayerOptionsSection {
 
     /** Looks for an open Options sheet in this window and adds the section once. */
     public static void scan(Activity activity, View root) {
-        if (!Included.adBlock() && !Included.songRemoval() && !Included.qualityUnlock() && !Included.highestQuality()) return;
+        if (!Included.adBlock() && !Included.songRemoval() && !Included.qualityUnlock() && !Included.highestQuality()
+                && !Included.danmakuChat()) return;
         if (testIdKey == 0) {
             testIdKey = activity.getResources().getIdentifier("react_test_id", "id", activity.getPackageName());
             if (testIdKey == 0) testIdKey = -1;
@@ -421,6 +422,16 @@ public final class PlayerOptionsSection {
         if (Included.highestQuality()) {
             section.addView(row(activity, theme, side, "Highest quality", PatchSettings.HIGHEST_QUALITY, null, rowLook));
         }
+        TextView danmakuStatus = status(activity, theme);
+        if (Included.danmakuChat()) {
+            section.addView(row(activity, theme, side, "Danmaku chat", PatchSettings.DANMAKU_CHAT, danmakuStatus, rowLook));
+        }
+        Runnable showDanmaku = () -> {
+            boolean on = PatchSettings.danmakuChat();
+            String text = on ? app.morphed.extension.twitch.danmaku.DanmakuChat.status() : null;
+            show(danmakuStatus, text == null || text.isEmpty() ? null : text, false, theme);
+        };
+        showDanmaku.run();
 
         Runnable[] tick = new Runnable[1];
         boolean[] ticking = {false}; // only a countdown's number changed: no need to lay the sheet out again
@@ -493,6 +504,7 @@ public final class PlayerOptionsSection {
             showSong.run();
             showUnlock.run();
             showAd.run();
+            showDanmaku.run();
         });
         section.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
