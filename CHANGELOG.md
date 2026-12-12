@@ -1,3 +1,14 @@
+## [1.1.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.1...v1.1.0) (2026-12-12)
+
+### Bug Fixes
+
+* **twitch:** address review round 2 findings ([d34dca9](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/d34dca9f9010a5c1b0444a1a715ad8ee79b90c6e))
+* **twitch:** harden transcription worker and overlays ([f65d1dc](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/f65d1dc4c9bcf82508ff89c72ae2abf2f82c3250))
+
+### New Features
+
+* **twitch:** add live transcription prototype and overlay toggles ([093e62e](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/093e62ee5185f5964c33f5431e388ee73ace3479))
+
 ## [1.0.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.0...v1.0.1) (2026-12-10)
 
 ### Bug Fixes

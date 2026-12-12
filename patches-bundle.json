@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T12:10:37",
-  "description": "## [1.0.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.0...v1.0.1) (2026-12-10)\n\n### Bug Fixes\n\n* **twitch:** keep danmaku under the player UI ([abe35ea](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/abe35eab25a5f1cf4730d1725dc0e57f8f32e8d0))\n* **twitch:** keep danmaku under the player UI ([#2](https://github.com/t1224-dev/overhypedcat-twitch-patches/issues/2)) ([d78003b](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/d78003bd69721c24e35b0051eb5f114b9f21f3f6))",
-  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.0.1/patches-1.0.1.mpp",
+  "created_at": "2026-12-12T13:50:12",
+  "description": "## [1.1.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.1...v1.1.0) (2026-12-12)\n\n### Bug Fixes\n\n* **twitch:** address review round 2 findings ([d34dca9](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/d34dca9f9010a5c1b0444a1a715ad8ee79b90c6e))\n* **twitch:** harden transcription worker and overlays ([f65d1dc](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/f65d1dc4c9bcf82508ff89c72ae2abf2f82c3250))\n\n### New Features\n\n* **twitch:** add live transcription prototype and overlay toggles ([093e62e](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/093e62ee5185f5964c33f5431e388ee73ace3479))",
+  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.1.0/patches-1.1.0.mpp",
   "signature_download_url": "",
-  "version": "1.0.1"
+  "version": "1.1.0"
 }
