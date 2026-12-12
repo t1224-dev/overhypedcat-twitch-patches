@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-12T14:06:22",
-  "description": "## [1.1.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.0...v1.1.1) (2026-12-12)\n\n### Bug Fixes\n\n* **twitch:** use icons for overlay toggle buttons ([065d98b](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/065d98bca2dcf19fb4fe9c07b4c4ab2ae646ed8a))",
-  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.1.1/patches-1.1.1.mpp",
+  "created_at": "2026-12-12T15:00:03",
+  "description": "## [1.1.2](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.1...v1.1.2) (2026-12-12)\n\n### Bug Fixes\n\n* **twitch:** icon-only toggles and correct download sizes ([5747bff](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/5747bff0388a54f3fa0d3c64ad6b6ad987d67b95))",
+  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.1.2/patches-1.1.2.mpp",
   "signature_download_url": "",
-  "version": "1.1.1"
+  "version": "1.1.2"
 }

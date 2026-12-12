@@ -1,3 +1,9 @@
+## [1.1.2](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.1...v1.1.2) (2026-12-12)
+
+### Bug Fixes
+
+* **twitch:** icon-only toggles and correct download sizes ([5747bff](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/5747bff0388a54f3fa0d3c64ad6b6ad987d67b95))
+
 ## [1.1.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.0...v1.1.1) (2026-12-12)
 
 ### Bug Fixes
