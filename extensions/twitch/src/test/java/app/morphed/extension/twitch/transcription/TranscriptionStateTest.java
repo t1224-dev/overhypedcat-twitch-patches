@@ -12,6 +12,7 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermission;
@@ -60,7 +61,24 @@ public class TranscriptionStateTest {
     }
 
     @Test
-    public void diskSpaceAndContentLengthChecksRejectBadInputs() throws Exception {
+    public void pinnedArtifactSizesMatchVerifiedReleases() {
+        assertEquals(42_076_452L, ModelAssets.SHERPA_AAR.sizeBytes);
+        assertEquals("0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087", ModelAssets.SHERPA_AAR.sha256);
+
+        assertEquals(643_854L, ModelAssets.SILERO_VAD.sizeBytes);
+        assertEquals("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6", ModelAssets.SILERO_VAD.sha256);
+
+        assertEquals(154_670_139L, ModelAssets.ENCODER.sizeBytes);
+        assertEquals(11_767_836L, ModelAssets.DECODER.sizeBytes);
+        assertEquals(10_720_115L, ModelAssets.JOINER.sizeBytes);
+        assertEquals(45_754L, ModelAssets.TOKENS.sizeBytes);
+
+        assertEquals(177_847_698L, ModelAssets.totalDownloadBytes(false));
+        assertEquals(219_924_150L, ModelAssets.totalDownloadBytes(true));
+    }
+
+    @Test
+    public void diskSpaceAndDownloadStreamEnforceExpectedSizeCeilingAndHash() throws Exception {
         ModelAssets.checkAvailableSpace(500L * 1024 * 1024, 250L * 1024 * 1024);
         try {
             ModelAssets.checkAvailableSpace(100L * 1024 * 1024, 250L * 1024 * 1024);
@@ -70,13 +88,103 @@ public class TranscriptionStateTest {
             assertEquals("Not enough storage", LiveTranscription.errorSummary(expected));
         }
 
-        ModelAssets.validateContentLength("model.onnx", 1024L, 1024L);
-        ModelAssets.validateContentLength("model.onnx", 1024L, -1L);
+        File tmpDir = Files.createTempDirectory("live-transcribe-dl").toFile();
         try {
-            ModelAssets.validateContentLength("model.onnx", 1024L, 2048L);
-            fail("Expected IOException on Content-Length mismatch");
-        } catch (IOException expected) {
-            assertTrue(expected.getMessage().contains("Content-Length"));
+            byte[] payload = "verified-model-payload-bytes".getBytes(StandardCharsets.UTF_8);
+            String sha = ModelAssets.sha256Of(payload);
+
+            // Exact payload succeeds without Content-Length header validation, reporting written bytes up to expectedSize.
+            File okDest = new File(tmpDir, "ok.tmp");
+            long[] lastWritten = {-1L};
+            ModelAssets.downloadStreamAndVerify(
+                    new ByteArrayInputStream(payload), okDest, payload.length, sha,
+                    "model.onnx", new AtomicBoolean(false),
+                    written -> lastWritten[0] = written);
+            assertEquals(payload.length, okDest.length());
+            assertEquals(payload.length, lastWritten[0]);
+
+            // Corrupted payload with matching size must fail SHA-256 verification.
+            byte[] corrupt = "CORRUPTD-model-payload-bytes".getBytes(StandardCharsets.UTF_8);
+            assertEquals(payload.length, corrupt.length);
+            File badHashDest = new File(tmpDir, "bad_hash.tmp");
+            try {
+                ModelAssets.downloadStreamAndVerify(
+                        new ByteArrayInputStream(corrupt), badHashDest, payload.length, sha,
+                        "model.onnx", new AtomicBoolean(false), null);
+                fail("Expected IOException on SHA-256 mismatch");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("SHA-256 mismatch"));
+            }
+
+            // Truncated stream must fail exact-size check after EOF.
+            File shortDest = new File(tmpDir, "short.tmp");
+            try {
+                ModelAssets.downloadStreamAndVerify(
+                        new ByteArrayInputStream(new byte[payload.length - 1]), shortDest, payload.length, sha,
+                        "model.onnx", new AtomicBoolean(false), null);
+                fail("Expected IOException on truncated stream");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("Unexpected size"));
+            }
+
+            // Stream exceeding expectedSize by even 1 byte must abort immediately via downloadStreamAndVerify.
+            File overByOneDest = new File(tmpDir, "over_by_one.tmp");
+            try {
+                ModelAssets.downloadStreamAndVerify(
+                        new ByteArrayInputStream(new byte[payload.length + 1]), overByOneDest, payload.length, sha,
+                        "model.onnx", new AtomicBoolean(false), null);
+                fail("Expected IOException on expectedSize + 1 bytes");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("exceeded expected size"));
+                assertTrue("must not write beyond expectedSize", overByOneDest.length() <= payload.length);
+            }
+
+            // Chunked runaway stream must abort immediately on the (expectedSize + 1)-th byte without draining further.
+            long[] totalBytesRead = {0L};
+            InputStream runawayStream = new InputStream() {
+                private int step = 0;
+
+                @Override
+                public int read() {
+                    totalBytesRead[0]++;
+                    return 0;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) {
+                    if (step == 0) {
+                        step = 1;
+                        int n = Math.min(len, payload.length);
+                        System.arraycopy(payload, 0, b, off, n);
+                        totalBytesRead[0] += n;
+                        return n;
+                    }
+                    if (step == 1) {
+                        step = 2;
+                        b[off] = 0x7f;
+                        totalBytesRead[0] += 1;
+                        return 1;
+                    }
+                    // Subsequent reads would supply unbounded extra bytes if not aborted at expectedSize + 1.
+                    int n = Math.min(len, 4096);
+                    totalBytesRead[0] += n;
+                    return n;
+                }
+            };
+            File runawayDest = new File(tmpDir, "runaway.tmp");
+            try {
+                ModelAssets.downloadStreamAndVerify(
+                        runawayStream, runawayDest, payload.length, sha,
+                        "model.onnx", new AtomicBoolean(false), null);
+                fail("Expected IOException when stream exceeds expectedSize");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("exceeded expected size"));
+                assertEquals("must not write beyond expectedSize", payload.length, runawayDest.length());
+                assertEquals("must abort immediately on expectedSize + 1 byte",
+                        payload.length + 1L, totalBytesRead[0]);
+            }
+        } finally {
+            deleteRecursively(tmpDir);
         }
     }
 
