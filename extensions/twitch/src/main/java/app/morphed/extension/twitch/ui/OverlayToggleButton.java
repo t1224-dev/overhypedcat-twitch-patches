@@ -26,6 +26,9 @@ final class OverlayToggleButton extends View {
 
     OverlayToggleButton(Context context, ToggleButtonState initial) {
         super(context);
+        // Generated id (< 0x01000000) prevents ConstraintLayout transitions from throwing on id-less children
+        // and will not be mistaken for an app resource id (0x7f......).
+        setId(View.generateViewId());
         this.density = context.getResources().getDisplayMetrics().density;
         this.state = initial;
 

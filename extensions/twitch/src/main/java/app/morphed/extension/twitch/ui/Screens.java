@@ -11,9 +11,11 @@ import android.view.ViewTreeObserver;
 import java.lang.ref.WeakReference;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.danmaku.DanmakuOverlay;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.settings.PlayerOptionsSection;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
 import app.morphed.extension.twitch.transcription.SubtitleOverlay;
 
 /**
@@ -98,6 +100,15 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
             Log.e(App.TAG, "Resuming subtitle overlay failed", t);
             DebugLog.log("PROBLEM Subtitle overlay resume: " + t);
         }
+        if (Included.liveTranscription()) {
+            try {
+                boolean inPip = android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode();
+                LiveTranscription.setForeground(!inPip);
+            } catch (Throwable t) {
+                Log.e(App.TAG, "Resuming live transcription failed", t);
+                DebugLog.log("PROBLEM Live transcription resume: " + t);
+            }
+        }
     }
 
     @Override
@@ -105,6 +116,14 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
         if (resumed.get() == activity) {
             resumedPaused = true; // (a layout pass after this must not bring the log window back)
             LogWindow.hide();
+            if (Included.liveTranscription()) {
+                try {
+                    LiveTranscription.setForeground(false);
+                } catch (Throwable t) {
+                    Log.e(App.TAG, "Pausing live transcription failed", t);
+                    DebugLog.log("PROBLEM Live transcription pause: " + t);
+                }
+            }
         }
         try {
             PlayerOverlay.paused(activity); // a screen lock ends when the screen goes
@@ -183,6 +202,18 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
                     }
                 } catch (Throwable t) {
                     Log.e(App.TAG, "Updating log window failed", t);
+                }
+                if (main && Included.liveTranscription()) {
+                    try {
+                        boolean inPip = android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode();
+                        if (inPip) {
+                            LiveTranscription.setForeground(false);
+                        } else if (activity == resumed.get() && !resumedPaused) {
+                            LiveTranscription.setForeground(true);
+                        }
+                    } catch (Throwable t) {
+                        Log.e(App.TAG, "Updating live transcription foreground state failed", t);
+                    }
                 }
                 try {
                     PlayerOptionsSection.scan(activity, root);

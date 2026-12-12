@@ -2,6 +2,7 @@ package app.morphed.extension.twitch.transcription;
 
 import android.app.Activity;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
@@ -85,8 +86,8 @@ public final class SubtitleOverlay {
                     LiveTranscription.sync();
                     return;
                 }
-                if (activity.isFinishing() || activity.isDestroyed()) {
-                    detachView("activity finishing");
+                if (activity.isFinishing() || activity.isDestroyed() || isInPictureInPicture(activity)) {
+                    detachView(isInPictureInPicture(activity) ? "pip" : "activity finishing");
                     return;
                 }
                 optionsOpen = optionsOpen();
@@ -241,6 +242,7 @@ public final class SubtitleOverlay {
             return;
         }
         boolean wantAttached = active
+                && !isInPictureInPicture(activity)
                 && Included.liveTranscription()
                 && PatchSettings.liveTranscription()
                 && !activity.isFinishing()
@@ -248,8 +250,12 @@ public final class SubtitleOverlay {
         if (wantAttached) {
             attachView();
         } else {
-            detachView(active ? "off" : "inactive");
+            detachView(isInPictureInPicture(activity) ? "pip" : active ? "off" : "inactive");
         }
+    }
+
+    private static boolean isInPictureInPicture(Activity activity) {
+        return Build.VERSION.SDK_INT >= 24 && activity != null && activity.isInPictureInPictureMode();
     }
 
     private void attachView() {

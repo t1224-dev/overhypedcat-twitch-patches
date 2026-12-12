@@ -123,10 +123,27 @@ public final class SongRemoval {
 
     static {
         PatchSettings.addListener((key, on) -> {
-            if (!PatchSettings.SONG_REMOVAL.equals(key)) return;
-            if (!on) stopSession(WAITING); // (switched off here, or a stream it's off for is being watched)
-            else if (session == null) publish(waiting());
+            if (PatchSettings.SONG_REMOVAL.equals(key)) {
+                if (!on) stopSession(WAITING); // (switched off here, or a stream it's off for is being watched)
+                else if (session == null) publish(waiting());
+            } else if (PatchSettings.LIVE_TRANSCRIPTION.equals(key)) {
+                // Reset latched tap failure on OFF->ON toggle so transient audio-tap faults recover.
+                transcriptionTapFailed = false;
+            }
         });
+    }
+
+    /** Clears a latched Live transcription audio-tap failure so toggling OFF->ON or Retry can recover. */
+    public static void resetTranscriptionTap() {
+        transcriptionTapFailed = false;
+    }
+
+    static boolean isTranscriptionTapFailed() {
+        return transcriptionTapFailed;
+    }
+
+    static void setTranscriptionTapFailedForTest(boolean failed) {
+        transcriptionTapFailed = failed;
     }
 
     private SongRemoval() {
@@ -495,9 +512,7 @@ public final class SongRemoval {
             try {
                 LiveTranscription.onAudio(state.left, state.right, frames, state.rate);
             } catch (Throwable t) {
-                transcriptionTapFailed = true;
-                Log.e(App.TAG, "Live transcription audio tap failed (disabling tap)", t);
-                DebugLog.log("Live transcription: audio tap disabled after error: " + Messages.of(t));
+                failTranscriptionTap("Live transcription audio tap failed (disabling tap)", t);
             }
         }
         state.limit(state.left, state.right, frames, volume(renderer), audible && thisStream); // (last: what's heard)
@@ -528,9 +543,7 @@ public final class SongRemoval {
             Renderer state = stateForTap(renderer);
             if (state != null) tapTranscriptionRaw(renderer, state, buffer, size, true);
         } catch (Throwable t) {
-            transcriptionTapFailed = true;
-            Log.e(App.TAG, "Live transcription audio tap failed (disabling tap)", t);
-            DebugLog.log("Live transcription: audio tap disabled after error: " + Messages.of(t));
+            failTranscriptionTap("Live transcription audio tap failed (disabling tap)", t);
         }
     }
 
@@ -540,9 +553,19 @@ public final class SongRemoval {
         try {
             tapTranscriptionRaw(renderer, state, buffer, size, allowAdopt);
         } catch (Throwable t) {
-            transcriptionTapFailed = true;
-            Log.e(App.TAG, "Live transcription raw audio tap failed (disabling tap)", t);
-            DebugLog.log("Live transcription: raw audio tap disabled after error: " + Messages.of(t));
+            failTranscriptionTap("Live transcription raw audio tap failed (disabling tap)", t);
+        }
+    }
+
+    private static void failTranscriptionTap(String logMessage, Throwable t) {
+        transcriptionTapFailed = true;
+        Log.e(App.TAG, logMessage, t);
+        String detail = Messages.of(t);
+        DebugLog.log("Live transcription: audio tap disabled after error: " + detail);
+        try {
+            LiveTranscription.reportTapFailure(detail);
+        } catch (Throwable ignored) {
+            // Never disrupt Song removal or audio playback if LiveTranscription itself failed to initialize.
         }
     }
 

@@ -91,4 +91,21 @@ public class DelayLineTest {
         assertEquals(12345L, SongRemoval.keyPlayedAt);
         assertEquals(0L, unusable.otherFrames);
     }
+
+    @Test
+    public void transcriptionTapFailureResetsOnToggleOffToOn() {
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        assertTrue(SongRemoval.isTranscriptionTapFailed());
+
+        PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, false);
+        assertFalse("toggling OFF should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
+
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, true);
+        assertFalse("toggling ON should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
+
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        SongRemoval.resetTranscriptionTap();
+        assertFalse("direct reset (Retry) should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
+    }
 }

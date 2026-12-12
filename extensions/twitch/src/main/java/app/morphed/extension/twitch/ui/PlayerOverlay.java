@@ -147,6 +147,7 @@ public final class PlayerOverlay {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         lockButton = new LockIcon(activity, theme.dpf(24));
+        lockButton.setId(View.generateViewId());
         lockButton.setOpen(true);
         lockButton.setClickable(true);
         lockButton.setContentDescription("Lock the screen");
@@ -192,6 +193,7 @@ public final class PlayerOverlay {
 
         // As the player's own pills: black, mostly opaque, a white glyph and plain white text.
         pill = new LinearLayout(activity);
+        pill.setId(View.generateViewId());
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding(theme.dp(5), 0, theme.dp(8), 0);
@@ -611,6 +613,10 @@ public final class PlayerOverlay {
         }
         ViewParent old = view.getParent();
         if (old instanceof ViewGroup) ((ViewGroup) old).removeView(view);
+        if (view.getId() == View.NO_ID) {
+            // ConstraintLayout transitions (ConstraintSet.clone/applyTo) throw if any child lacks an id.
+            view.setId(View.generateViewId());
+        }
         int index = after == null ? into.getChildCount() : into.indexOfChild(after) + 1;
         view.setVisibility(View.INVISIBLE); // (shown once it's placed)
         into.addView(view, index < 0 ? into.getChildCount() : index, view.getLayoutParams());

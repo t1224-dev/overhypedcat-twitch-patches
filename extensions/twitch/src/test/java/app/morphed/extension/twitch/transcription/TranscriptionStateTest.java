@@ -235,6 +235,100 @@ public class TranscriptionStateTest {
         }
     }
 
+    @Test
+    public void orphanTempCleanupRemovesOnlyTmpArtifacts() throws Exception {
+        File tmpDir = Files.createTempDirectory("live-transcribe-orphan").toFile();
+        try {
+            File jniArm64 = new File(new File(tmpDir, "jni"), "arm64-v8a");
+            assertTrue(jniArm64.mkdirs());
+
+            File mdlTmp = new File(tmpDir, "mdl_12345.tmp");
+            File aarTmp = new File(tmpDir, "aar_67890.tmp");
+            File vcTmp = new File(tmpDir, "vc_11111.tmp");
+            File soTmpInAbi = new File(jniArm64, "so_22222.tmp");
+            File soTmpPlain = new File(jniArm64, "so_partial");
+
+            File realModel = new File(tmpDir, ModelAssets.TOKENS.fileName);
+            File realCache = new File(tmpDir, ".verified-v1");
+            File realSo = new File(jniArm64, "libsherpa-onnx-jni.so");
+
+            for (File f : new File[]{mdlTmp, aarTmp, vcTmp, soTmpInAbi, soTmpPlain, realModel, realCache, realSo}) {
+                Files.write(f.toPath(), "x".getBytes(StandardCharsets.UTF_8));
+            }
+            assertTrue(realSo.setReadOnly());
+
+            ModelAssets.cleanupOrphanTempFiles(tmpDir);
+
+            assertFalse("mdl_*.tmp must be removed", mdlTmp.exists());
+            assertFalse("aar_*.tmp must be removed", aarTmp.exists());
+            assertFalse("vc_* must be removed", vcTmp.exists());
+            assertFalse("so_*.tmp must be removed", soTmpInAbi.exists());
+            assertFalse("so_* must be removed", soTmpPlain.exists());
+
+            assertTrue("real model file must stay", realModel.isFile());
+            assertTrue("verified cache must stay", realCache.isFile());
+            assertTrue("real native library must stay", realSo.isFile());
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test
+    public void foregroundAndDisplayListenerGateAudioIntake() {
+        LiveTranscription.resetStateForTest();
+        try {
+            LiveTranscription.SubtitleListener dummy = new LiveTranscription.SubtitleListener() {
+                @Override
+                public void onSubtitle(String text) {
+                }
+
+                @Override
+                public void onClear() {
+                }
+            };
+
+            // No subtitle viewer attached yet -> display is inactive.
+            assertFalse(LiveTranscription.isDisplayActive());
+
+            LiveTranscription.addSubtitleListener(dummy);
+            assertTrue(LiveTranscription.isDisplayActive());
+
+            LiveTranscription.setAcceptingAudioForTest(true);
+            LiveTranscription.setForeground(false);
+            assertFalse("paused/background must deactivate display", LiveTranscription.isDisplayActive());
+            assertFalse("paused/background must stop acceptingAudio immediately",
+                    LiveTranscription.isAcceptingAudioForTest());
+
+            LiveTranscription.setForeground(true);
+            assertTrue(LiveTranscription.isDisplayActive());
+
+            LiveTranscription.setAcceptingAudioForTest(true);
+            LiveTranscription.removeSubtitleListener(dummy);
+            assertFalse("detaching last subtitle view must deactivate display", LiveTranscription.isDisplayActive());
+            assertFalse("detaching last subtitle view must stop acceptingAudio immediately",
+                    LiveTranscription.isAcceptingAudioForTest());
+        } finally {
+            LiveTranscription.resetStateForTest();
+        }
+    }
+
+    @Test
+    public void tapFailurePublishesErrorState() {
+        LiveTranscription.resetStateForTest();
+        try {
+            LiveTranscription.setAcceptingAudioForTest(true);
+            LiveTranscription.applyTapFailure("AudioTrack format error");
+            assertFalse(LiveTranscription.isAcceptingAudioForTest());
+            TranscriptionState st = LiveTranscription.rawStateForTest();
+            assertEquals(TranscriptionState.Phase.ERROR, st.phase);
+            assertTrue(st.error);
+            assertEquals("Audio tap failed", st.status);
+            assertEquals("AudioTrack format error", st.detail);
+        } finally {
+            LiveTranscription.resetStateForTest();
+        }
+    }
+
     private static void deleteRecursively(File f) {
         if (f == null || !f.exists()) return;
         f.setWritable(true);

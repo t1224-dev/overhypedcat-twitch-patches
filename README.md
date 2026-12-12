@@ -132,6 +132,10 @@ video player is Amazon IVS, whose classes the extension compiles against through
   non-blocking ring buffer, segments utterances with Silero VAD (falling back to an energy VAD if needed),
   and runs `sherpa-onnx` offline Zipformer decoding through pure-Java JNI bindings (no Kotlin stdlib
   dependency). Subtitles are rendered in a window overlay clipped to the visible video rectangle.
+  JNI signatures are pinned against official `sherpa-onnx-static-link-onnxruntime-2.0.4.aar`
+  (`0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087`): `javap -p -s` on `classes.jar`
+  confirms `SpeechSegment(long, float[])` (`(J[F)V`), and `strings` on `jni/arm64-v8a/libsherpa-onnx-jni.so`
+  matches `(J[F)V` once (legacy `(I[F)V`: 0 matches) along with `OfflineRecognizerResult` and all 33 mirrored classes.
 
 ## Requirements
 

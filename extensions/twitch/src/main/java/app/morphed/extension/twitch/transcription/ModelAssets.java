@@ -314,6 +314,9 @@ public final class ModelAssets {
             if (!baseDir.isDirectory() && !baseDir.mkdirs()) {
                 throw new IOException("Cannot create storage directory: " + baseDir);
             }
+            // Reclaim any orphan temp files left behind if a previous process was killed mid-download/extraction,
+            // before checking usable storage space.
+            cleanupOrphanTempFiles(baseDir);
             if (!nativePreloaded && (abi == null || !ABI_LIBS.containsKey(abi))) {
                 throw new IOException("Unsupported device CPU architecture (ABI: " + abi + ")");
             }
@@ -799,6 +802,46 @@ public final class ModelAssets {
         if (cancelled != null && (cancelled.get() || Thread.currentThread().isInterrupted())) {
             throw new CancelledException();
         }
+    }
+
+    /**
+     * Removes orphan temporary files ({@code mdl_*.tmp}, {@code aar_*.tmp}, {@code so_*}, {@code vc_*})
+     * left in {@code baseDir} or its {@code jni/<abi>} subdirectories after a killed download/extraction.
+     * Caller must hold {@link #DOWNLOAD_LOCK} when invoked concurrently with downloads.
+     */
+    static void cleanupOrphanTempFiles(File baseDir) {
+        if (baseDir == null || !baseDir.isDirectory()) return;
+        cleanupOrphanTempFilesInDir(baseDir);
+        File jniDir = new File(baseDir, "jni");
+        if (jniDir.isDirectory()) {
+            cleanupOrphanTempFilesInDir(jniDir);
+            File[] abiDirs = jniDir.listFiles();
+            if (abiDirs != null) {
+                for (File sub : abiDirs) {
+                    if (sub.isDirectory()) {
+                        cleanupOrphanTempFilesInDir(sub);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void cleanupOrphanTempFilesInDir(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile() && isOrphanTempName(f.getName())) {
+                deleteQuietly(f);
+            }
+        }
+    }
+
+    static boolean isOrphanTempName(String name) {
+        if (name == null) return false;
+        if ((name.startsWith("mdl_") || name.startsWith("aar_")) && name.endsWith(".tmp")) {
+            return true;
+        }
+        return name.startsWith("so_") || name.startsWith("vc_");
     }
 
     private static void deleteQuietly(File file) {

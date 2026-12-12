@@ -40,6 +40,12 @@ import app.morphed.extension.twitch.settings.PatchSettings;
  * fallback), and decoded on a single serialized background worker. All failures (download, SHA-256
  * verification, native {@code .so} load, model init, or decode exception) are contained here so Twitch
  * never crashes.
+ *
+ * <p>JNI contract note (pinned {@code sherpa-onnx-static-link-onnxruntime-2.0.4.aar}, SHA-256
+ * {@code 0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087}): verified {@code classes.jar}
+ * via {@code javap -p -s} ({@code SpeechSegment(long, float[])} &rarr; {@code (J[F)V}) and
+ * {@code jni/arm64-v8a/libsherpa-onnx-jni.so} via {@code strings} ({@code (J[F)V} = 1 match, legacy
+ * {@code (I[F)V} = 0 matches; {@code OfflineRecognizerResult} ctor = 1 match; all 33 mirrored classes matched).
  */
 public final class LiveTranscription {
     public interface StatusListener {
@@ -76,6 +82,7 @@ public final class LiveTranscription {
     private static final AudioResampler RESAMPLER = new AudioResampler(48_000);
     private static float[] pcmScratch = new float[0];
 
+    private static volatile boolean foreground = true;
     private static volatile boolean acceptingAudio;
     private static volatile boolean wakeOnAudio;
     private static volatile long lastAudioUptimeMs;
@@ -95,6 +102,7 @@ public final class LiveTranscription {
     static {
         PatchSettings.addListener((key, on) -> {
             if (!PatchSettings.LIVE_TRANSCRIPTION.equals(key)) return;
+            resetSongRemovalTapSafely();
             if (on) {
                 startIfNeeded();
             } else {
@@ -120,6 +128,66 @@ public final class LiveTranscription {
 
     public static void removeSubtitleListener(SubtitleListener listener) {
         SUBTITLE_LISTENERS.remove(listener);
+        if (SUBTITLE_LISTENERS.isEmpty()) {
+            pauseAudioIntake();
+        }
+    }
+
+    /**
+     * Tracks whether the app currently has a foreground (non-paused, non-PiP) screen.
+     * When backgrounded, paused, or in PiP (or when no subtitle viewer is attached), audio intake
+     * stops immediately and {@link TranscriptionState.Phase#IDLE} will not wake on background audio.
+     */
+    public static void setForeground(boolean active) {
+        foreground = active;
+        if (!active) {
+            pauseAudioIntake();
+        }
+    }
+
+    /** Whether a foreground subtitle display is currently attached to receive decoded lines. */
+    static boolean isDisplayActive() {
+        return foreground && !SUBTITLE_LISTENERS.isEmpty();
+    }
+
+    static boolean isAcceptingAudioForTest() {
+        return acceptingAudio;
+    }
+
+    static void setAcceptingAudioForTest(boolean value) {
+        synchronized (LIFECYCLE_LOCK) {
+            acceptingAudio = value;
+        }
+    }
+
+    static TranscriptionState rawStateForTest() {
+        return state;
+    }
+
+    static void resetStateForTest() {
+        synchronized (LIFECYCLE_LOCK) {
+            acceptingAudio = false;
+            wakeOnAudio = false;
+        }
+        state = TranscriptionState.off();
+        foreground = true;
+        SUBTITLE_LISTENERS.clear();
+        STATUS_LISTENERS.clear();
+    }
+
+    private static void pauseAudioIntake() {
+        synchronized (LIFECYCLE_LOCK) {
+            acceptingAudio = false;
+        }
+        RING.clear();
+        resetRequested = true;
+    }
+
+    private static void resetSongRemovalTapSafely() {
+        try {
+            app.morphed.extension.twitch.musicfilter.SongRemoval.resetTranscriptionTap();
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Current status for the player's Options row and toggle button (non-blocking, zero filesystem I/O on frames). */
@@ -135,15 +203,38 @@ public final class LiveTranscription {
         }
     }
 
-    /** Retries after a download, native load, or recognition error. */
+    /** Retries after a download, native load, audio-tap, or recognition error. */
     public static void retry() {
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription()) return;
+            resetSongRemovalTapSafely();
             stopWorkerLocked();
             startIfNeeded();
         } catch (Throwable t) {
             Log.e(App.TAG, "Live transcription retry failed", t);
         }
+    }
+
+    /**
+     * Reports an audio-tap failure from {@code SongRemoval}'s renderer hook: stops the worker,
+     * halts audio intake, and surfaces {@link TranscriptionState.Phase#ERROR} so the user sees
+     * the problem and can recover via Retry or toggling OFF->ON. Must never throw.
+     */
+    public static void reportTapFailure(String detail) {
+        try {
+            if (!Included.liveTranscription() || !PatchSettings.liveTranscription()) return;
+            applyTapFailure(detail);
+        } catch (Throwable ignored) {
+            // Never disrupt audio playback.
+        }
+    }
+
+    static void applyTapFailure(String detail) {
+        stopWorkerLocked();
+        RING.clear();
+        DebugLog.log("Live transcription: PROBLEM Audio tap failed"
+                + (detail != null && !detail.isEmpty() ? " — " + detail : ""));
+        publish(TranscriptionState.error("Audio tap failed", detail));
     }
 
     /**
@@ -185,14 +276,16 @@ public final class LiveTranscription {
                 return;
             }
 
-            if (phase != TranscriptionState.Phase.ERROR && phase != TranscriptionState.Phase.IDLE) {
+            if (foreground && phase != TranscriptionState.Phase.ERROR && phase != TranscriptionState.Phase.IDLE) {
                 startIfNeeded();
             }
 
             // Update waiting status when loaded but no live audio is arriving (e.g. paused or between streams).
             if (phase == TranscriptionState.Phase.LISTENING || phase == TranscriptionState.Phase.WAITING) {
                 if (workerRunningReady() && (!Watching.active() || SystemClock.uptimeMillis() - lastAudioUptimeMs > 4_000L)) {
-                    acceptingAudio = true;
+                    synchronized (LIFECYCLE_LOCK) {
+                        acceptingAudio = isDisplayActive();
+                    }
                     publish(TranscriptionState.waiting(false));
                 }
             }
@@ -220,9 +313,10 @@ public final class LiveTranscription {
     public static void onAudio(float[] left, float[] right, int frames, int sampleRate) {
         if (frames <= 0 || left == null) return;
         if (!acceptingAudio) {
-            if (wakeOnAudio) wakeFromIdle();
+            if (wakeOnAudio && isDisplayActive()) wakeFromIdle();
             return;
         }
+        if (!isDisplayActive()) return;
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) {
                 return;
@@ -239,6 +333,7 @@ public final class LiveTranscription {
             // Never disrupt audio playback.
             acceptingAudio = false;
             Log.e(App.TAG, "Live transcription audio tap failed", t);
+            reportTapFailure(Messages.of(t));
         }
     }
 
@@ -250,9 +345,10 @@ public final class LiveTranscription {
     public static void onRawPcm(ByteBuffer buffer, int size, int channels, int sampleRate) {
         if (buffer == null || size <= 0 || channels <= 0) return;
         if (!acceptingAudio) {
-            if (wakeOnAudio) wakeFromIdle();
+            if (wakeOnAudio && isDisplayActive()) wakeFromIdle();
             return;
         }
+        if (!isDisplayActive()) return;
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) {
                 return;
@@ -285,20 +381,22 @@ public final class LiveTranscription {
         } catch (Throwable t) {
             acceptingAudio = false;
             Log.e(App.TAG, "Live transcription raw PCM tap failed", t);
+            reportTapFailure(Messages.of(t));
         }
     }
 
     // --- internal lifecycle
 
     private static void wakeFromIdle() {
-        if (!wakeOnAudio) return;
+        if (!wakeOnAudio || !isDisplayActive()) return;
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription()
-                    || PatchSettings.watchingVideo() || !Watching.active()) {
+                    || PatchSettings.watchingVideo() || !Watching.active()
+                    || !isDisplayActive()) {
                 return;
             }
             synchronized (LIFECYCLE_LOCK) {
-                if (!wakeOnAudio) return;
+                if (!wakeOnAudio || !isDisplayActive()) return;
                 wakeOnAudio = false;
                 DebugLog.log("Live transcription: live audio arrived, waking from IDLE");
                 startIfNeededLocked();
@@ -403,13 +501,14 @@ public final class LiveTranscription {
             RING.clear();
             resetRequested = false;
             lastAudioUptimeMs = SystemClock.uptimeMillis();
+            boolean activeDisplay = isDisplayActive();
             synchronized (LIFECYCLE_LOCK) {
                 if (!isCurrent(gen, cancelled)) return;
-                acceptingAudio = !PatchSettings.watchingVideo();
+                acceptingAudio = activeDisplay && !PatchSettings.watchingVideo();
             }
             publishIfCurrent(gen, cancelled, PatchSettings.watchingVideo()
                     ? TranscriptionState.waiting(true)
-                    : TranscriptionState.listening());
+                    : activeDisplay ? TranscriptionState.listening() : TranscriptionState.waiting(false));
             DebugLog.log("Live transcription: ready (vad=" + (vad != null ? "silero" : "energy-fallback")
                     + ", threads=" + pickThreads() + ")");
 
@@ -418,6 +517,7 @@ public final class LiveTranscription {
             float[] frameBuf = new float[VAD_WINDOW_SAMPLES];
             int frameFill = 0;
             int consecutiveDecodeFailures = 0;
+            boolean pausedForDisplay = !activeDisplay;
 
             while (isCurrent(gen, cancelled) && PatchSettings.liveTranscription()) {
                 if (resetRequested) {
@@ -429,6 +529,22 @@ public final class LiveTranscription {
                         vad.reset();
                     }
                     if (fallbackVad != null) fallbackVad.reset();
+                }
+
+                // Stop audio intake & decoding while paused, in PiP, backgrounded, or without a subtitle view.
+                if (!isDisplayActive()) {
+                    pausedForDisplay = true;
+                    synchronized (LIFECYCLE_LOCK) {
+                        if (isCurrent(gen, cancelled)) acceptingAudio = false;
+                    }
+                    long idleMs = SystemClock.uptimeMillis() - lastAudioUptimeMs;
+                    if (idleMs > IDLE_RELEASE_MS) {
+                        DebugLog.log("Live transcription: background/no display for 2 min, releasing native model memory (IDLE)");
+                        idleReleased = true;
+                        break;
+                    }
+                    sleepQuietly(250);
+                    continue;
                 }
 
                 if (PatchSettings.watchingVideo()) {
@@ -447,9 +563,20 @@ public final class LiveTranscription {
                     sleepQuietly(250);
                     continue;
                 }
+
+                if (pausedForDisplay) {
+                    pausedForDisplay = false;
+                    RING.clear();
+                    lastAudioUptimeMs = SystemClock.uptimeMillis();
+                }
+
                 synchronized (LIFECYCLE_LOCK) {
                     if (!isCurrent(gen, cancelled)) break;
-                    acceptingAudio = true;
+                    acceptingAudio = isDisplayActive();
+                }
+                if (!acceptingAudio) {
+                    sleepQuietly(50);
+                    continue;
                 }
 
                 int n = RING.read(drainBuf, drainBuf.length);
@@ -472,7 +599,7 @@ public final class LiveTranscription {
 
                 int offset = 0;
                 boolean abortOnDecodeErrors = false;
-                while (offset < n && isCurrent(gen, cancelled)) {
+                while (offset < n && isCurrent(gen, cancelled) && isDisplayActive()) {
                     int take = Math.min(VAD_WINDOW_SAMPLES - frameFill, n - offset);
                     System.arraycopy(drainBuf, offset, frameBuf, frameFill, take);
                     frameFill += take;
@@ -482,7 +609,7 @@ public final class LiveTranscription {
 
                     if (vad != null) {
                         vad.acceptWaveform(frameBuf);
-                        while (!vad.empty() && isCurrent(gen, cancelled)) {
+                        while (!vad.empty() && isCurrent(gen, cancelled) && isDisplayActive()) {
                             SpeechSegment seg = vad.front();
                             vad.pop();
                             if (seg != null && seg.samples != null && seg.samples.length > 0) {
@@ -543,6 +670,7 @@ public final class LiveTranscription {
                 } catch (Throwable ignored) {
                 }
             }
+            boolean publishIdle = false;
             synchronized (LIFECYCLE_LOCK) {
                 // Never overwrite acceptingAudio/state belonging to a newer generation.
                 if (GENERATION.get() == gen) {
@@ -550,9 +678,13 @@ public final class LiveTranscription {
                     activeTask = null;
                     if (idleReleased && !cancelled.get() && PatchSettings.liveTranscription()) {
                         wakeOnAudio = true;
-                        publish(TranscriptionState.idle());
+                        publishIdle = true;
                     }
                 }
+            }
+            // Publish outside LIFECYCLE_LOCK; generation guard prevents overwriting a newer wake/start.
+            if (publishIdle) {
+                publishIfCurrent(gen, cancelled, TranscriptionState.idle());
             }
         }
     }
@@ -747,6 +879,7 @@ public final class LiveTranscription {
     private static void publish(TranscriptionState next) {
         if (next.equals(state)) return;
         state = next;
+        if (STATUS_LISTENERS.isEmpty()) return;
         App.onMain(() -> {
             for (StatusListener listener : STATUS_LISTENERS) {
                 try {
