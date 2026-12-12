@@ -70,4 +70,24 @@ public class PatchSettingsTest {
         assertTrue(PatchSettings.watchingVideo());
         assertFalse("its channel being on doesn't switch it on", PatchSettings.songRemoval());
     }
+
+    @Test
+    public void liveTranscriptionDefaultsOffAndToggles() {
+        PatchSettings.setForTest(true, false);
+        assertFalse("off by default so first enable opts into model download", PatchSettings.liveTranscription());
+        assertFalse(PatchSettings.get(PatchSettings.LIVE_TRANSCRIPTION));
+        List<String> told = new ArrayList<>();
+        PatchSettings.Listener listener = (key, on) -> told.add(key + "=" + on);
+        PatchSettings.addListener(listener);
+        try {
+            PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, true);
+            assertTrue(PatchSettings.liveTranscription());
+            assertTrue(PatchSettings.get(PatchSettings.LIVE_TRANSCRIPTION));
+            PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, false);
+            assertFalse(PatchSettings.liveTranscription());
+            assertEquals("[live_transcription=true, live_transcription=false]", told.toString());
+        } finally {
+            PatchSettings.removeListener(listener);
+        }
+    }
 }

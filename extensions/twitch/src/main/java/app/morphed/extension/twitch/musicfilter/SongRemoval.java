@@ -16,11 +16,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.Messages;
 import app.morphed.extension.twitch.net.DirectWeb;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.patches.Watching;
 import app.morphed.extension.twitch.settings.PatchSettings;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
 
 /**
  * Song removal: takes the songs a streamer plays out of the stream's sound, the way Mor Assistant does.
@@ -87,7 +89,7 @@ public final class SongRemoval {
     private static Budget budget; // Shazam's, shared by every stream (one connection)
     private static SongLibrary library;
     private static volatile Field formatField, volumeField;
-    private static volatile boolean reflectionFailed, volumeMissingTold;
+    private static volatile boolean reflectionFailed, volumeMissingTold, transcriptionTapFailed;
     /**
      * A problem with the player's sound that stays true (unreadable, a broken renderer, a format that can't be
      * filtered): kept, so a later "waiting" status never hides it. Cleared when a usable renderer comes.
@@ -121,10 +123,27 @@ public final class SongRemoval {
 
     static {
         PatchSettings.addListener((key, on) -> {
-            if (!PatchSettings.SONG_REMOVAL.equals(key)) return;
-            if (!on) stopSession(WAITING); // (switched off here, or a stream it's off for is being watched)
-            else if (session == null) publish(waiting());
+            if (PatchSettings.SONG_REMOVAL.equals(key)) {
+                if (!on) stopSession(WAITING); // (switched off here, or a stream it's off for is being watched)
+                else if (session == null) publish(waiting());
+            } else if (PatchSettings.LIVE_TRANSCRIPTION.equals(key)) {
+                // Reset latched tap failure on OFF->ON toggle so transient audio-tap faults recover.
+                transcriptionTapFailed = false;
+            }
         });
+    }
+
+    /** Clears a latched Live transcription audio-tap failure so toggling OFF->ON or Retry can recover. */
+    public static void resetTranscriptionTap() {
+        transcriptionTapFailed = false;
+    }
+
+    static boolean isTranscriptionTapFailed() {
+        return transcriptionTapFailed;
+    }
+
+    static void setTranscriptionTapFailedForTest(boolean failed) {
+        transcriptionTapFailed = failed;
     }
 
     private SongRemoval() {
@@ -240,6 +259,11 @@ public final class SongRemoval {
      */
     public static ByteBuffer render(Object renderer, ByteBuffer buffer, int size, long presentationUs) {
         if (renderer == null || buffer == null || size <= 0 || reflectionFailed) return buffer;
+        if (!Included.songRemoval()) {
+            // Only Live transcription is patched in: tap raw PCM without introducing any Song removal delay.
+            tapTranscriptionOnly(renderer, buffer, size);
+            return buffer;
+        }
         Renderer state = null;
         try {
             state = state(renderer);
@@ -250,9 +274,15 @@ public final class SongRemoval {
                     DebugLog.log("Ear condom: the sound's format couldn't be told (" + e + ")");
                 }
             }
-            if (state == null || !state.usable) return buffer;
+            if (state == null || !state.usable) {
+                if (state != null) tapTranscriptionRawSafely(renderer, state, buffer, size, false);
+                return buffer;
+            }
             synchronized (state) {
-                if (state.failed) return delayed(state, buffer, size, volume(renderer));
+                if (state.failed) {
+                    tapTranscriptionRawSafely(renderer, state, buffer, size, false);
+                    return delayed(state, buffer, size, volume(renderer));
+                }
                 return process(renderer, state, buffer, size);
             }
         } catch (Throwable t) {
@@ -282,7 +312,7 @@ public final class SongRemoval {
 
     /** Injected right after render(): the time the (delayed) sound plays at, so the picture stays in step. */
     public static long presentation(Object renderer, ByteBuffer buffer, int size, long presentationUs) {
-        if (renderer == null || reflectionFailed) return presentationUs;
+        if (!Included.songRemoval() || renderer == null || reflectionFailed) return presentationUs;
         Renderer state;
         synchronized (RENDERERS) {
             state = RENDERERS.get(renderer);
@@ -474,6 +504,17 @@ public final class SongRemoval {
             state.left[f] = l;
             state.right[f] = r;
         }
+        // Feed Live transcription with post-filter float PCM (clean of removed BGM when Song removal is on).
+        // Isolated in its own try/catch so even a LinkageError / ExceptionInInitializerError in LiveTranscription
+        // can never trip Song removal's catch block or break audio playback.
+        if (!transcriptionTapFailed && Included.liveTranscription() && PatchSettings.liveTranscription()
+                && audible && thisStream && Watching.active() && !PatchSettings.watchingVideo()) {
+            try {
+                LiveTranscription.onAudio(state.left, state.right, frames, state.rate);
+            } catch (Throwable t) {
+                failTranscriptionTap("Live transcription audio tap failed (disabling tap)", t);
+            }
+        }
         state.limit(state.left, state.right, frames, volume(renderer), audible && thisStream); // (last: what's heard)
         for (int f = 0; f < frames; f++) {
             float l = state.left[f], r = state.right[f];
@@ -492,6 +533,78 @@ public final class SongRemoval {
 
     private static short toShort(float value) {
         return (short) Math.max(-32768, Math.min(32767, Math.round(value * 32768f)));
+    }
+
+    /** Taps raw 16-bit PCM for Live transcription when Song removal is not patched in (zero latency). */
+    private static void tapTranscriptionOnly(Object renderer, ByteBuffer buffer, int size) {
+        if (transcriptionTapFailed || !Included.liveTranscription()
+                || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) return;
+        try {
+            Renderer state = stateForTap(renderer);
+            if (state != null) tapTranscriptionRaw(renderer, state, buffer, size, true);
+        } catch (Throwable t) {
+            failTranscriptionTap("Live transcription audio tap failed (disabling tap)", t);
+        }
+    }
+
+    private static void tapTranscriptionRawSafely(Object renderer, Renderer state, ByteBuffer buffer, int size,
+                                                  boolean allowAdopt) {
+        if (transcriptionTapFailed) return;
+        try {
+            tapTranscriptionRaw(renderer, state, buffer, size, allowAdopt);
+        } catch (Throwable t) {
+            failTranscriptionTap("Live transcription raw audio tap failed (disabling tap)", t);
+        }
+    }
+
+    private static void failTranscriptionTap(String logMessage, Throwable t) {
+        transcriptionTapFailed = true;
+        Log.e(App.TAG, logMessage, t);
+        String detail = Messages.of(t);
+        DebugLog.log("Live transcription: audio tap disabled after error: " + detail);
+        try {
+            LiveTranscription.reportTapFailure(detail);
+        } catch (Throwable ignored) {
+            // Never disrupt Song removal or audio playback if LiveTranscription itself failed to initialize.
+        }
+    }
+
+    private static void tapTranscriptionRaw(Object renderer, Renderer state, ByteBuffer buffer, int size,
+                                            boolean allowAdopt) {
+        if (transcriptionTapFailed || !Included.liveTranscription()
+                || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) return;
+        if (state.rate <= 0 || state.channels <= 0) return;
+        boolean audible = volume(renderer) > 0.001f;
+        // When Song removal is active on an unusable/failed renderer, do NOT call playsStream():
+        // it mutates keyPlayedKey/keyPlayedAt and state.otherFrames, which would affect Song removal's ADOPT logic.
+        boolean thisStream = allowAdopt
+                ? playsStream(state, streamKey, heardFrames(audible, size, state.channels),
+                        android.os.SystemClock.uptimeMillis())
+                : matchesStreamReadOnly(state, streamKey);
+        if (audible && thisStream && Watching.active()) {
+            LiveTranscription.onRawPcm(buffer, size, state.channels, state.rate);
+        }
+    }
+
+    /** Side-effect-free stream match check used when tapping an unusable/failed Song removal renderer. */
+    static boolean matchesStreamReadOnly(Renderer state, String key) {
+        if (key == null || key.isEmpty()) return true;
+        if (state.stream == null || state.stream.isEmpty()) return true;
+        return state.stream.equals(key);
+    }
+
+    private static Renderer stateForTap(Object renderer) throws ReflectiveOperationException {
+        synchronized (RENDERERS) {
+            Renderer state = RENDERERS.get(renderer);
+            if (state != null) return state;
+            MediaFormat format = format(renderer);
+            if (format == null) return null;
+            state = new Renderer(format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                    format.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+            state.stream = streamKey;
+            RENDERERS.put(renderer, state);
+            return state;
+        }
     }
 
     private static MediaFormat format(Object renderer) throws ReflectiveOperationException {

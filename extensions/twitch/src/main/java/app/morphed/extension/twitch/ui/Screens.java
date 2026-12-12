@@ -11,9 +11,12 @@ import android.view.ViewTreeObserver;
 import java.lang.ref.WeakReference;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.danmaku.DanmakuOverlay;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.settings.PlayerOptionsSection;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
+import app.morphed.extension.twitch.transcription.SubtitleOverlay;
 
 /**
  * Follows the app's screens: which one is in front (for the patches' dialogs), the live log window on each, and
@@ -85,6 +88,27 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
         } catch (Throwable t) {
             Log.e(App.TAG, "Preparing the screen failed", t);
         }
+        try {
+            DanmakuOverlay.resumed(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Resuming danmaku overlay failed", t);
+            DebugLog.log("PROBLEM Danmaku overlay resume: " + t);
+        }
+        try {
+            SubtitleOverlay.resumed(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Resuming subtitle overlay failed", t);
+            DebugLog.log("PROBLEM Subtitle overlay resume: " + t);
+        }
+        if (Included.liveTranscription()) {
+            try {
+                boolean inPip = android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode();
+                LiveTranscription.setForeground(!inPip);
+            } catch (Throwable t) {
+                Log.e(App.TAG, "Resuming live transcription failed", t);
+                DebugLog.log("PROBLEM Live transcription resume: " + t);
+            }
+        }
     }
 
     @Override
@@ -92,8 +116,33 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
         if (resumed.get() == activity) {
             resumedPaused = true; // (a layout pass after this must not bring the log window back)
             LogWindow.hide();
+            if (Included.liveTranscription()) {
+                try {
+                    LiveTranscription.setForeground(false);
+                } catch (Throwable t) {
+                    Log.e(App.TAG, "Pausing live transcription failed", t);
+                    DebugLog.log("PROBLEM Live transcription pause: " + t);
+                }
+            }
         }
-        PlayerOverlay.paused(activity); // a screen lock ends when the screen goes
+        try {
+            PlayerOverlay.paused(activity); // a screen lock ends when the screen goes
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Pausing player overlay failed", t);
+            DebugLog.log("PROBLEM Player overlay pause: " + t);
+        }
+        try {
+            DanmakuOverlay.paused(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Pausing danmaku overlay failed", t);
+            DebugLog.log("PROBLEM Danmaku overlay pause: " + t);
+        }
+        try {
+            SubtitleOverlay.paused(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Pausing subtitle overlay failed", t);
+            DebugLog.log("PROBLEM Subtitle overlay pause: " + t);
+        }
     }
 
     private static void watch(Activity activity) {
@@ -139,22 +188,57 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
             root.postDelayed(() -> {
                 queued[0] = false;
                 last[0] = SystemClock.uptimeMillis();
+                if (activity.isFinishing() || activity.isDestroyed() || !root.isAttachedToWindow()) {
+                    return;
+                }
                 // The log is too small to read in picture in picture.
-                if (!main) {
-                    // another window of the activity: only the Options sheet is looked for there
-                } else if (android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode()) {
-                    LogWindow.hide();
-                } else if (DebugMode.windowWanted(activity) && activity == resumed.get() && !resumedPaused) {
-                    LogWindow.show(activity);
+                try {
+                    if (!main) {
+                        // another window of the activity: only the Options sheet is looked for there
+                    } else if (android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode()) {
+                        LogWindow.hide();
+                    } else if (DebugMode.windowWanted(activity) && activity == resumed.get() && !resumedPaused) {
+                        LogWindow.show(activity);
+                    }
+                } catch (Throwable t) {
+                    Log.e(App.TAG, "Updating log window failed", t);
+                }
+                if (main && Included.liveTranscription()) {
+                    try {
+                        boolean inPip = android.os.Build.VERSION.SDK_INT >= 24 && activity.isInPictureInPictureMode();
+                        if (inPip) {
+                            LiveTranscription.setForeground(false);
+                        } else if (activity == resumed.get() && !resumedPaused) {
+                            LiveTranscription.setForeground(true);
+                        }
+                    } catch (Throwable t) {
+                        Log.e(App.TAG, "Updating live transcription foreground state failed", t);
+                    }
                 }
                 try {
                     PlayerOptionsSection.scan(activity, root);
-                    if (main) {
-                        PlayerOverlay.scan(activity, root);
-                        DanmakuOverlay.scan(activity, root);
-                    }
                 } catch (Throwable t) {
                     PlayerOptionsSection.failed(t);
+                }
+                if (main) {
+                    try {
+                        PlayerOverlay.scan(activity, root);
+                    } catch (Throwable t) {
+                        Log.e(App.TAG, "Scanning player overlay failed", t);
+                        DebugLog.log("PROBLEM Player overlay scan: " + Log.getStackTraceString(t));
+                    }
+                    try {
+                        DanmakuOverlay.scan(activity, root);
+                    } catch (Throwable t) {
+                        Log.e(App.TAG, "Scanning danmaku overlay failed", t);
+                        DebugLog.log("PROBLEM Danmaku overlay scan: " + Log.getStackTraceString(t));
+                    }
+                    try {
+                        SubtitleOverlay.scan(activity, root);
+                    } catch (Throwable t) {
+                        Log.e(App.TAG, "Scanning subtitle overlay failed", t);
+                        DebugLog.log("PROBLEM Subtitle overlay scan: " + Log.getStackTraceString(t));
+                    }
                 }
             }, wait);
         };
@@ -183,7 +267,21 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
 
     @Override
     public void onActivityDestroyed(Activity activity) {
-        PlayerOptionsSection.closeSheet(activity); // its window goes with the screen
+        try {
+            PlayerOptionsSection.closeSheet(activity); // its window goes with the screen
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Closing options sheet failed", t);
+        }
+        try {
+            DanmakuOverlay.destroyed(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Destroying danmaku overlay failed", t);
+        }
+        try {
+            SubtitleOverlay.destroyed(activity);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Destroying subtitle overlay failed", t);
+        }
         if (resumed.get() == activity) LogWindow.hide(); // (its views not held past the screen)
     }
 }

@@ -23,6 +23,7 @@ public final class PatchSettings {
     public static final String QUALITY_UNLOCK = "quality_unlock";
     public static final String HIGHEST_QUALITY = "highest_quality";
     public static final String DANMAKU_CHAT = "danmaku_chat";
+    public static final String LIVE_TRANSCRIPTION = "live_transcription";
     /** The Ear condom (a loudness limit on every stream's sound) and its limit in dB of full scale. */
     public static final String EAR_CONDOM = "ear_condom";
     static final String EAR_CONDOM_DB = "ear_condom_db";
@@ -39,6 +40,7 @@ public final class PatchSettings {
     private static volatile boolean qualityUnlock = false; // on once a VPN server is added
     private static volatile boolean highestQuality = false;
     private static volatile boolean danmakuChat = true; // on unless switched off: the patch is the opt-in
+    private static volatile boolean liveTranscription = false; // off until switched on: first enable downloads model
     private static volatile boolean earCondom = false;
     private static volatile int earCondomDb = EAR_CONDOM_DEFAULT_DB;
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
@@ -59,6 +61,7 @@ public final class PatchSettings {
             qualityUnlock = preferences.getBoolean(QUALITY_UNLOCK, false);
             highestQuality = preferences.getBoolean(HIGHEST_QUALITY, false);
             danmakuChat = preferences.getBoolean(DANMAKU_CHAT, true);
+            liveTranscription = preferences.getBoolean(LIVE_TRANSCRIPTION, false);
             earCondom = preferences.getBoolean(EAR_CONDOM, false);
             earCondomDb = preferences.getInt(EAR_CONDOM_DB, EAR_CONDOM_DEFAULT_DB);
             loaded = true;
@@ -122,6 +125,12 @@ public final class PatchSettings {
         return danmakuChat;
     }
 
+    /** Whether live Japanese speech transcription subtitles are shown over live streams. */
+    public static boolean liveTranscription() {
+        load();
+        return liveTranscription;
+    }
+
     public static boolean earCondom() {
         load();
         return earCondom;
@@ -149,6 +158,7 @@ public final class PatchSettings {
             case QUALITY_UNLOCK: return qualityUnlock();
             case HIGHEST_QUALITY: return highestQuality();
             case DANMAKU_CHAT: return danmakuChat();
+            case LIVE_TRANSCRIPTION: return liveTranscription();
             case EAR_CONDOM: return earCondom();
             default: throw new IllegalArgumentException(key);
         }
@@ -183,6 +193,7 @@ public final class PatchSettings {
             case QUALITY_UNLOCK: qualityUnlock = on; break;
             case HIGHEST_QUALITY: highestQuality = on; break;
             case DANMAKU_CHAT: danmakuChat = on; break;
+            case LIVE_TRANSCRIPTION: liveTranscription = on; break;
             case EAR_CONDOM: earCondom = on; break;
             default: throw new IllegalArgumentException(key);
         }
@@ -217,6 +228,7 @@ public final class PatchSettings {
         watching = null;
         earCondom = false;
         danmakuChat = true;
+        liveTranscription = false;
         earCondomDb = EAR_CONDOM_DEFAULT_DB;
         loaded = true;
     }

@@ -1,6 +1,8 @@
 package app.morphed.extension.twitch.musicfilter;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -72,5 +74,38 @@ public class DelayLineTest {
     @Test
     public void thePictureIsShiftedByTheSameLatency() {
         assertEquals(LATENCY * 1_000_000L / Canceller.RATE, SongRemoval.LATENCY_US);
+    }
+
+    @Test
+    public void readOnlyStreamMatchHasNoAdoptSideEffects() {
+        SongRemoval.keyPlayedKey = "channel:alpha";
+        SongRemoval.keyPlayedAt = 12345L;
+        SongRemoval.Renderer unusable = new SongRemoval.Renderer(44_100, 2);
+        assertFalse(unusable.usable);
+        unusable.stream = "channel:beta";
+        unusable.otherFrames = 0L;
+
+        assertFalse(SongRemoval.matchesStreamReadOnly(unusable, "channel:alpha"));
+        assertTrue(SongRemoval.matchesStreamReadOnly(unusable, "channel:beta"));
+        assertEquals("channel:alpha", SongRemoval.keyPlayedKey);
+        assertEquals(12345L, SongRemoval.keyPlayedAt);
+        assertEquals(0L, unusable.otherFrames);
+    }
+
+    @Test
+    public void transcriptionTapFailureResetsOnToggleOffToOn() {
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        assertTrue(SongRemoval.isTranscriptionTapFailed());
+
+        PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, false);
+        assertFalse("toggling OFF should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
+
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, true);
+        assertFalse("toggling ON should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
+
+        SongRemoval.setTranscriptionTapFailedForTest(true);
+        SongRemoval.resetTranscriptionTap();
+        assertFalse("direct reset (Retry) should clear latched tap failure", SongRemoval.isTranscriptionTapFailed());
     }
 }

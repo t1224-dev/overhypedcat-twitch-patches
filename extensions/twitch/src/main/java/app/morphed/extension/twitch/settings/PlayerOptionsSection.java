@@ -28,6 +28,8 @@ import app.morphed.extension.twitch.musicfilter.SongRemoval;
 import app.morphed.extension.twitch.adblock.AdBlockStatus;
 import app.morphed.extension.twitch.musicfilter.StatusWords;
 import app.morphed.extension.twitch.patches.DebugLog;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
+import app.morphed.extension.twitch.transcription.TranscriptionState;
 import app.morphed.extension.twitch.ui.Squircle;
 import app.morphed.extension.twitch.ui.Theme;
 import app.morphed.extension.twitch.ui.TwitchFonts;
@@ -55,7 +57,7 @@ public final class PlayerOptionsSection {
     /** Looks for an open Options sheet in this window and adds the section once. */
     public static void scan(Activity activity, View root) {
         if (!Included.adBlock() && !Included.songRemoval() && !Included.qualityUnlock() && !Included.highestQuality()
-                && !Included.danmakuChat()) return;
+                && !Included.danmakuChat() && !Included.liveTranscription()) return;
         if (testIdKey == 0) {
             testIdKey = activity.getResources().getIdentifier("react_test_id", "id", activity.getPackageName());
             if (testIdKey == 0) testIdKey = -1;
@@ -206,7 +208,7 @@ public final class PlayerOptionsSection {
     }
 
     /** Whether a view's React Native test id is one of the Options sheet's rows. */
-    static boolean isSheetRow(Object testId) {
+    public static boolean isSheetRow(Object testId) {
         if (!(testId instanceof String)) return false;
         for (String id : SHEET_ROWS) if (id.equals(testId)) return true;
         return false;
@@ -271,6 +273,12 @@ public final class PlayerOptionsSection {
         dialog.show();
         openSheet = new WeakReference<>(dialog);
         DebugLog.log("Player Options: patch switches opened as a sheet");
+    }
+
+    /** Whether the standalone Patches dialog sheet is currently shown (used by overlays to hide). */
+    public static boolean isSheetOpen() {
+        Dialog open = openSheet.get();
+        return open != null && open.isShowing();
     }
 
     /** The screen goes: its sheet, if open, goes with it. */
@@ -433,6 +441,39 @@ public final class PlayerOptionsSection {
         };
         showDanmaku.run();
 
+        TextView transcribeStatus = status(activity, theme);
+        TextView transcribeDetail = status(activity, theme);
+        transcribeDetail.setTextSize(12);
+        transcribeDetail.setMaxLines(Integer.MAX_VALUE);
+        transcribeDetail.setEllipsize(null);
+        TextView transcribeRetry = new TextView(activity);
+        transcribeRetry.setText("Retry");
+        transcribeRetry.setTextColor(theme.text);
+        transcribeRetry.setTextSize(13);
+        transcribeRetry.setTypeface(TwitchFonts.semiBold(activity));
+        transcribeRetry.setPadding(theme.dp(14), theme.dp(7), theme.dp(14), theme.dp(7));
+        transcribeRetry.setBackground(new Squircle(theme.dark ? 0xFF2F2F35 : 0xFFE5E5E9, theme.dpf(16)));
+        transcribeRetry.setOnClickListener(v -> LiveTranscription.retry());
+        LinearLayout transcribeRetryLine = new LinearLayout(activity);
+        transcribeRetryLine.setPadding(side, 0, side, theme.dp(4));
+        transcribeRetryLine.addView(transcribeRetry);
+        View transcribeRow = row(activity, theme, side, "Live transcription", PatchSettings.LIVE_TRANSCRIPTION,
+                transcribeStatus, rowLook);
+        ((ViewGroup) ((ViewGroup) transcribeRow).getChildAt(0)).addView(transcribeDetail);
+        if (Included.liveTranscription()) {
+            section.addView(transcribeRow);
+            section.addView(transcribeRetryLine);
+        }
+        Runnable showTranscribe = () -> {
+            TranscriptionState s = LiveTranscription.status();
+            boolean on = PatchSettings.liveTranscription();
+            show(transcribeStatus, s.status.isEmpty() ? null : s.status, on && s.error, theme);
+            show(transcribeDetail, s.detail, false, theme);
+            transcribeRetryLine.setVisibility(on && Included.liveTranscription() && s.error ? View.VISIBLE : View.GONE);
+            relayout(section);
+        };
+        showTranscribe.run();
+
         Runnable[] tick = new Runnable[1];
         boolean[] ticking = {false}; // only a countdown's number changed: no need to lay the sheet out again
         Runnable showSong = () -> {
@@ -499,12 +540,14 @@ public final class PlayerOptionsSection {
             showSong.run();
         };
         QualityUnlock.StatusListener unlockListener = s -> showUnlock.run();
+        LiveTranscription.StatusListener transcribeListener = s -> App.onMain(showTranscribe);
         PatchSettings.Listener settingsListener = (key, on) -> App.onMain(() -> {
             showCondom.run();
             showSong.run();
             showUnlock.run();
             showAd.run();
             showDanmaku.run();
+            showTranscribe.run();
         });
         section.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -512,9 +555,11 @@ public final class PlayerOptionsSection {
                 SongRemoval.addListener(songListener);
                 QualityUnlock.addListener(unlockListener);
                 AdBlockStatus.addListener(adListener);
+                LiveTranscription.addStatusListener(transcribeListener);
                 PatchSettings.addListener(settingsListener);
                 showSong.run(); // (what changed while it was away, and its countdown going again)
                 showAd.run();
+                showTranscribe.run();
             }
 
             @Override
@@ -522,6 +567,7 @@ public final class PlayerOptionsSection {
                 SongRemoval.removeListener(songListener);
                 QualityUnlock.removeListener(unlockListener);
                 AdBlockStatus.removeListener(adListener);
+                LiveTranscription.removeStatusListener(transcribeListener);
                 PatchSettings.removeListener(settingsListener);
                 section.removeCallbacks(tick[0]);
             }

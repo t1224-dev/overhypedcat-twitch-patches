@@ -23,9 +23,12 @@ import java.lang.ref.WeakReference;
 import app.morphed.extension.twitch.App;
 import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.Messages;
+import app.morphed.extension.twitch.danmaku.DanmakuChat;
 import app.morphed.extension.twitch.musicfilter.SongRemoval;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.settings.PatchSettings;
+import app.morphed.extension.twitch.settings.PlayerOptionsSection;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
 
 /**
  * The patches' parts of the video player's controls, put into the controls themselves (one more child of their
@@ -66,11 +69,15 @@ public final class PlayerOverlay {
     private static final long COMPOSE_READ_GAP_MS = 150;
     /** The controls' parts are their children (classic); looked for a little deeper for other layouts. */
     private static final int PART_DEPTH = 3;
+    /** Bottom-right buttons (mute, fullscreen) can be nested deeper inside RN containers. */
+    private static final int BOTTOM_ROW_DEPTH = 6;
     private static final long HINT_MS = 1200;
     /** The window is looked through for the controls at most this often while they aren't up. */
     private static final long SEARCH_GAP_MS = 60;
     /** ... and this often while no player is on screen (the home page, the chat alone). */
     private static final long IDLE_SEARCH_GAP_MS = 500;
+    /** Options sheet visibility is checked across the view hierarchy at most this often. */
+    private static final long OPTIONS_CHECK_GAP_MS = 150;
 
     private static int testIdKey;
     /** Resource id -> its name (looked up once each: the window is walked often). */
@@ -81,6 +88,8 @@ public final class PlayerOverlay {
     private final ViewGroup decor;
     private final FrameLayout layer;
     private final LockIcon lockButton;
+    private final OverlayToggleButton danmakuButton;
+    private final OverlayToggleButton transcriptionButton;
     private final LinearLayout pill;
     private final NoteIcon pillIcon;
     private final TextView pillText;
@@ -115,6 +124,10 @@ public final class PlayerOverlay {
     private long failedAt;
     private int failuresInARow;
     private final java.util.Set<String> failuresShown = new java.util.HashSet<>();
+    private boolean optionsOpen;
+    private long optionsCheckedAt;
+    private int nativeOptionsId;
+    private ControlsLayout.ToggleBar lastToggleBar;
 
     private PlayerOverlay(Activity activity) {
         this.activity = activity;
@@ -134,6 +147,7 @@ public final class PlayerOverlay {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         lockButton = new LockIcon(activity, theme.dpf(24));
+        lockButton.setId(View.generateViewId());
         lockButton.setOpen(true);
         lockButton.setClickable(true);
         lockButton.setContentDescription("Lock the screen");
@@ -147,8 +161,39 @@ public final class PlayerOverlay {
         });
         lockButton.setLayoutParams(new ViewGroup.LayoutParams(theme.dp(40), theme.dp(40)));
 
+        danmakuButton = new OverlayToggleButton(activity, ToggleButtonState.danmaku(PatchSettings.danmakuChat()));
+        danmakuButton.setVisibility(View.INVISIBLE);
+        danmakuButton.setOnClickListener(v -> {
+            try {
+                boolean next = !PatchSettings.danmakuChat();
+                PatchSettings.set(PatchSettings.DANMAKU_CHAT, next);
+                DanmakuChat.sync();
+                DebugLog.log("Player: Danmaku chat " + (next ? "on" : "off"));
+            } catch (Throwable t) {
+                failed(t);
+            }
+        });
+        danmakuButton.setLayoutParams(new ViewGroup.LayoutParams(theme.dp(36), theme.dp(36)));
+
+        transcriptionButton = new OverlayToggleButton(activity, ToggleButtonState.transcription(
+                PatchSettings.liveTranscription(),
+                Included.liveTranscription() ? LiveTranscription.status() : null));
+        transcriptionButton.setVisibility(View.INVISIBLE);
+        transcriptionButton.setOnClickListener(v -> {
+            try {
+                boolean next = !PatchSettings.liveTranscription();
+                PatchSettings.set(PatchSettings.LIVE_TRANSCRIPTION, next);
+                LiveTranscription.sync();
+                DebugLog.log("Player: Live transcription " + (next ? "on" : "off"));
+            } catch (Throwable t) {
+                failed(t);
+            }
+        });
+        transcriptionButton.setLayoutParams(new ViewGroup.LayoutParams(theme.dp(36), theme.dp(36)));
+
         // As the player's own pills: black, mostly opaque, a white glyph and plain white text.
         pill = new LinearLayout(activity);
+        pill.setId(View.generateViewId());
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding(theme.dp(5), 0, theme.dp(8), 0);
@@ -205,7 +250,16 @@ public final class PlayerOverlay {
         };
         decor.getViewTreeObserver().addOnPreDrawListener(follow);
         SongRemoval.StatusListener songs = s -> App.onMain(layer::invalidate);
-        PatchSettings.Listener settings = (key, on) -> App.onMain(layer::invalidate);
+        PatchSettings.Listener settings = (key, on) -> App.onMain(() -> {
+            refreshToggles();
+            layer.invalidate();
+        });
+        LiveTranscription.StatusListener transcribeStatus = Included.liveTranscription()
+                ? s -> App.onMain(() -> {
+                    refreshToggles();
+                    layer.invalidate();
+                })
+                : null;
         layer.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
@@ -215,11 +269,13 @@ public final class PlayerOverlay {
             public void onViewDetachedFromWindow(View v) {
                 SongRemoval.removeListener(songs);
                 PatchSettings.removeListener(settings);
+                if (transcribeStatus != null) LiveTranscription.removeStatusListener(transcribeStatus);
                 decor.getViewTreeObserver().removeOnPreDrawListener(follow);
             }
         });
         SongRemoval.addListener(songs);
         PatchSettings.addListener(settings);
+        if (transcribeStatus != null) LiveTranscription.addStatusListener(transcribeStatus);
     }
 
     /**
@@ -273,7 +329,7 @@ public final class PlayerOverlay {
                     if (!locked && "dispatchTouchEvent".equals(method.getName()) && args != null && args.length == 1
                             && args[0] instanceof MotionEvent) {
                         try {
-                            if (lockButtonTouch((MotionEvent) args[0])) return true;
+                            if (overlayButtonTouch((MotionEvent) args[0])) return true;
                         } catch (Throwable t) {
                             failed(t);
                         }
@@ -288,12 +344,16 @@ public final class PlayerOverlay {
 
     /** Called on the activity's layout changes (Screens): once a player's controls are there, ours follow them. */
     public static void scan(Activity activity, View root) {
-        if (!Included.songRemoval() && !Included.adBlock() && !Included.qualityUnlock() && !Included.highestQuality()) return;
+        if (!Included.songRemoval() && !Included.adBlock() && !Included.qualityUnlock() && !Included.highestQuality()
+                && !Included.danmakuChat() && !Included.liveTranscription()) return;
+        if (activity == null || root == null || activity.isFinishing() || activity.isDestroyed()) return;
+        android.view.Window window = activity.getWindow();
+        if (window == null) return;
         if (testIdKey == 0) {
             testIdKey = activity.getResources().getIdentifier("react_test_id", "id", activity.getPackageName());
             if (testIdKey == 0) testIdKey = -1;
         }
-        View decor = activity.getWindow().getDecorView();
+        View decor = window.getDecorView();
         PlayerOverlay overlay = (PlayerOverlay) decor.getTag(TAG_KEY);
         if (overlay == null) {
             // (the layer is added over the app's content once and stays: adding it lays the window out again)
@@ -303,11 +363,13 @@ public final class PlayerOverlay {
             overlay = new PlayerOverlay(activity);
             decor.setTag(TAG_KEY, overlay);
         }
+        overlay.optionsCheckedAt = 0; // re-check Options sheet immediately on layout changes
         overlay.followSafely();
     }
 
     /** The screen went away (left, picture in picture): a lock ends with it. */
     public static void paused(Activity activity) {
+        if (activity == null || activity.getWindow() == null) return;
         PlayerOverlay overlay = (PlayerOverlay) activity.getWindow().getDecorView().getTag(TAG_KEY);
         if (overlay == null || !overlay.locked) return;
         try {
@@ -475,25 +537,47 @@ public final class PlayerOverlay {
         if (locked && controls != null && controls.getVisibility() == View.VISIBLE) hide(controls); // came back
         if (locked) keepHidden();
         if (locked && SystemClock.uptimeMillis() - partsHiddenAt >= PARTS_GAP_MS) hideControlsParts();
-        boolean lockShown = false, pillShown = false;
+        boolean anyToggleIncluded = Included.danmakuChat() || Included.liveTranscription();
+        boolean sheetOpen = anyToggleIncluded && isOptionsOpen();
+        boolean lockShown = false, pillShown = false, danmakuShown = false, transcriptionShown = false;
+        lastToggleBar = null;
         if (shown && !locked) {
             ViewGroup group = (ViewGroup) controls;
             View back = part(group, BACK, PART_DEPTH), scale = part(group, SCALE, PART_DEPTH);
             View stats = part(group, STATS, PART_DEPTH);
             lockShown = !cannotGuard && fullScreen() && placeLock(group, back, scale);
+            if (anyToggleIncluded && !sheetOpen) {
+                int mask = placeToggles(group, stats, back);
+                danmakuShown = (mask & 1) != 0;
+                transcriptionShown = (mask & 2) != 0;
+            }
             pillShown = Included.songRemoval() && PatchSettings.songRemoval() && placePill(group, stats, back);
             if (stats != null) noPillPlaceFrames = 0; // (a place)
-        } else if (!locked && controls == null && Included.songRemoval() && PatchSettings.songRemoval()
-                && !pictureInPicture() && alive(composeControls.get())) {
+        } else if (!locked && controls == null && !pictureInPicture() && alive(composeControls.get())
+                && ((Included.songRemoval() && PatchSettings.songRemoval()) || anyToggleIncluded)) {
             // (Compose's own fade can't be read: shown while its uptime is)
-            pillShown = placePillByUptime(composeControls.get());
+            View compose = composeControls.get();
+            if (readComposeUptime(compose)) {
+                if (Included.songRemoval() && PatchSettings.songRemoval()) {
+                    pillShown = placePillByUptime(compose);
+                }
+                if (anyToggleIncluded && !sheetOpen) {
+                    int mask = placeTogglesByUptime(compose);
+                    danmakuShown = (mask & 1) != 0;
+                    transcriptionShown = (mask & 2) != 0;
+                }
+            }
         }
         if (!shown || locked) noPillPlaceFrames = 0; // (frames in a row while the controls are up only)
         show(lockButton, lockShown);
         if (!lockShown) lockTarget = Integer.MIN_VALUE;
         show(pill, pillShown);
+        show(danmakuButton, danmakuShown);
+        show(transcriptionButton, transcriptionShown);
         if (!lockShown) letGo(lockButton);
         if (!pillShown) letGo(pill);
+        if (!danmakuShown) letGo(danmakuButton);
+        if (!transcriptionShown) letGo(transcriptionButton);
     }
 
     /**
@@ -529,6 +613,10 @@ public final class PlayerOverlay {
         }
         ViewParent old = view.getParent();
         if (old instanceof ViewGroup) ((ViewGroup) old).removeView(view);
+        if (view.getId() == View.NO_ID) {
+            // ConstraintLayout transitions (ConstraintSet.clone/applyTo) throw if any child lacks an id.
+            view.setId(View.generateViewId());
+        }
         int index = after == null ? into.getChildCount() : into.indexOfChild(after) + 1;
         view.setVisibility(View.INVISIBLE); // (shown once it's placed)
         into.addView(view, index < 0 ? into.getChildCount() : index, view.getLayoutParams());
@@ -618,7 +706,7 @@ public final class PlayerOverlay {
         int end = 0;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
-            if (!alive(child) || child == lockButton || child == pill) continue;
+            if (!alive(child) || isOwnOverlayView(child)) continue;
             child.getLocationOnScreen(other);
             if (ControlsLayout.inRowAfterButtons(other[0], other[1], other[0] + child.getWidth(),
                     other[1] + child.getHeight(), buttonsRight, rowTop, rowBottom, middle)) {
@@ -662,7 +750,7 @@ public final class PlayerOverlay {
         View firstPill = null;
         for (int i = 0; i < controls.getChildCount(); i++) {
             View child = controls.getChildAt(i);
-            if (child == stats || child == pill || child == lockButton || !alive(child)) continue;
+            if (child == stats || isOwnOverlayView(child) || !alive(child)) continue;
             child.getLocationOnScreen(at);
             String id = idOf(child);
             if (id != null && id.startsWith(STATS_PARTS)) {
@@ -682,8 +770,14 @@ public final class PlayerOverlay {
         }
         ControlsLayout.Pill spot = ControlsLayout.pill(statsLeft, statsTop, statsRight, statsHeight, gap, nextLeft,
                 controlsRight, theme.dp(48));
-        if (spot.maxWidth < theme.dp(48) || spot.top < 0 || spot.left < controlsLeft) return false;
-        place(pill, spot.left, spot.top, Math.min(wanted, spot.maxWidth), statsHeight);
+        int maxWidth = spot.maxWidth;
+        if (!spot.inRow && lastToggleBar != null && lastToggleBar.shown
+                && spot.top < lastToggleBar.top + lastToggleBar.size
+                && spot.top + statsHeight > lastToggleBar.top) {
+            maxWidth = Math.min(maxWidth, lastToggleBar.left - gap - spot.left);
+        }
+        if (maxWidth < theme.dp(48) || spot.top < 0 || spot.left < controlsLeft) return false;
+        place(pill, spot.left, spot.top, Math.min(wanted, maxWidth), statsHeight);
         return true;
     }
 
@@ -697,11 +791,8 @@ public final class PlayerOverlay {
     }
     private int pillWidth = -1;
 
-    /**
-     * The pill in the vertical view (Compose controls): after the stream's uptime in the controls' top row, while
-     * that shows (it's there only while the controls are up).
-     */
-    private boolean placePillByUptime(View compose) {
+    /** Reads Compose controls' uptime node at most once per {@link #COMPOSE_READ_GAP_MS}. */
+    private boolean readComposeUptime(View compose) {
         long now = SystemClock.uptimeMillis();
         if (now - uptimeReadAt >= COMPOSE_READ_GAP_MS) {
             uptimeReadAt = now;
@@ -710,6 +801,14 @@ public final class PlayerOverlay {
             followQueued = true; // looked at again once the gap is over (no frame may come by itself)
             layer.postDelayed(followLater, COMPOSE_READ_GAP_MS);
         }
+        return uptimeShown && uptime.width() > 0;
+    }
+
+    /**
+     * The pill in the vertical view (Compose controls): after the stream's uptime in the controls' top row, while
+     * that shows (it's there only while the controls are up).
+     */
+    private boolean placePillByUptime(View compose) {
         if (!uptimeShown || uptime.width() <= 0) return false;
         // Compose takes no views into its own: the pill goes right after it, in its parent.
         if (!(compose.getParent() instanceof ViewGroup)) return false;
@@ -722,6 +821,184 @@ public final class PlayerOverlay {
         if (room < theme.dp(48)) return false;
         place(pill, left, uptime.centerY() - height / 2, Math.min(wantedWidth(), room), height);
         return true;
+    }
+
+    /** Whether {@code view} is one of this overlay's own injected controls. */
+    private boolean isOwnOverlayView(View view) {
+        return view == lockButton || view == pill || view == danmakuButton || view == transcriptionButton;
+    }
+
+    /** Refreshes the visual ON/OFF/status state of both on-screen quick-toggle buttons from PatchSettings. */
+    private void refreshToggles() {
+        if (Included.danmakuChat()) {
+            danmakuButton.setState(ToggleButtonState.danmaku(PatchSettings.danmakuChat()));
+        }
+        if (Included.liveTranscription()) {
+            transcriptionButton.setState(ToggleButtonState.transcription(
+                    PatchSettings.liveTranscription(), LiveTranscription.status()));
+        }
+    }
+
+    /**
+     * Places the Danmaku and/or Live transcription toggle buttons inside the player's controls:
+     * just above the right-hand bottom buttons (mute/fullscreen) when a bottom stats row exists,
+     * else below the top bar on the right (vertical view / VOD seekbar). Returns bitmask: 1=danmaku, 2=transcription.
+     */
+    private int placeToggles(ViewGroup controls, View stats, View back) {
+        boolean wantDanmaku = Included.danmakuChat();
+        boolean wantTranscription = Included.liveTranscription();
+        int count = (wantDanmaku ? 1 : 0) + (wantTranscription ? 1 : 0);
+        if (count == 0) return 0;
+
+        controls.getLocationOnScreen(at);
+        int controlsLeft = at[0], controlsTop = at[1];
+        int controlsRight = controlsLeft + controls.getWidth();
+        int controlsBottom = controlsTop + controls.getHeight();
+        int size = theme.dp(36);
+        int gap = theme.dp(8);
+        int margin = theme.dp(12);
+
+        View topAnchor = back != null ? back : part(controls, VERTICAL_TOP_BAR, PART_DEPTH);
+        int topRowBottom = controlsTop;
+        if (topAnchor != null) {
+            topAnchor.getLocationOnScreen(other);
+            topRowBottom = other[1] + topAnchor.getHeight();
+        }
+
+        ControlsLayout.ToggleBar bar;
+        if (stats != null) {
+            stats.getLocationOnScreen(at);
+            int statsTop = at[1], statsRight = at[0] + stats.getWidth(), statsBottom = statsTop + stats.getHeight();
+            int[] bottomMetrics = {statsTop, 0}; // [0]=top of bottom row, [1]=right edge of right-hand bottom buttons
+            scanBottomRightControls(controls, stats, statsTop, statsBottom, statsRight, BOTTOM_ROW_DEPTH, bottomMetrics);
+            bar = ControlsLayout.toggles(controlsLeft, controlsTop, controlsRight, controlsBottom,
+                    topRowBottom, bottomMetrics[0], bottomMetrics[1], count, size, gap, margin);
+        } else if (topAnchor != null) {
+            bar = ControlsLayout.togglesBelowTop(controlsLeft, controlsTop, controlsRight, controlsBottom,
+                    topRowBottom, count, size, gap, margin);
+        } else {
+            return 0;
+        }
+        if (!bar.shown) return 0;
+
+        refreshToggles();
+        int mask = 0;
+        int slot = 0;
+        if (wantDanmaku && inject(danmakuButton, controls, null)) {
+            place(danmakuButton, bar.buttonLeft(slot), bar.top, bar.size, bar.size);
+            mask |= 1;
+            slot++;
+        }
+        if (wantTranscription && inject(transcriptionButton, controls, null)) {
+            place(transcriptionButton, bar.buttonLeft(slot), bar.top, bar.size, bar.size);
+            mask |= 2;
+        }
+        if (mask != 0) lastToggleBar = bar;
+        return mask;
+    }
+
+    /** Places the quick-toggle buttons in the native vertical player (Compose controls) below the uptime row. */
+    private int placeTogglesByUptime(View compose) {
+        boolean wantDanmaku = Included.danmakuChat();
+        boolean wantTranscription = Included.liveTranscription();
+        int count = (wantDanmaku ? 1 : 0) + (wantTranscription ? 1 : 0);
+        if (count == 0 || !uptimeShown || uptime.width() <= 0) return 0;
+        if (!(compose.getParent() instanceof ViewGroup)) return 0;
+        ViewGroup host = (ViewGroup) compose.getParent();
+        compose.getLocationOnScreen(at);
+        int size = theme.dp(36), gap = theme.dp(8), margin = theme.dp(12);
+        ControlsLayout.ToggleBar bar = ControlsLayout.togglesBelowTop(
+                at[0], at[1], at[0] + compose.getWidth(), at[1] + compose.getHeight(),
+                uptime.bottom, count, size, gap, margin);
+        if (!bar.shown) return 0;
+        refreshToggles();
+        int mask = 0;
+        int slot = 0;
+        if (wantDanmaku && inject(danmakuButton, host, compose)) {
+            place(danmakuButton, bar.buttonLeft(slot), bar.top, bar.size, bar.size);
+            mask |= 1;
+            slot++;
+        }
+        if (wantTranscription && inject(transcriptionButton, host, compose)) {
+            place(transcriptionButton, bar.buttonLeft(slot), bar.top, bar.size, bar.size);
+            mask |= 2;
+        }
+        return mask;
+    }
+
+    /** Finds the top and right edge of the bottom-right controls (mute, fullscreen) in the stats row. */
+    private void scanBottomRightControls(ViewGroup group, View stats, int rowTop, int rowBottom,
+                                         int statsRight, int depth, int[] out) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (!alive(child) || child == stats || isOwnOverlayView(child)) continue;
+            child.getLocationOnScreen(other);
+            int l = other[0], t = other[1], r = l + child.getWidth(), b = t + child.getHeight();
+            if (ControlsLayout.isBottomRowControl(l, t, b, rowTop, rowBottom, statsRight)) {
+                out[0] = Math.min(out[0], t);
+                out[1] = Math.max(out[1], r);
+            } else if (depth > 1 && child instanceof ViewGroup) {
+                scanBottomRightControls((ViewGroup) child, stats, rowTop, rowBottom, statsRight, depth - 1, out);
+            }
+        }
+    }
+
+    /**
+     * Whether any player Options sheet is currently open (standalone Patches sheet, React Native Options sheet
+     * in the activity window or a dialog window, or the native player's {@code options_scrollview}).
+     */
+    private boolean isOptionsOpen() {
+        try {
+            if (PlayerOptionsSection.isSheetOpen()) return true;
+            long now = SystemClock.uptimeMillis();
+            if (now - optionsCheckedAt < OPTIONS_CHECK_GAP_MS) return optionsOpen;
+            optionsCheckedAt = now;
+            if (nativeOptionsId == 0) {
+                nativeOptionsId = activity.getResources().getIdentifier(
+                        "options_scrollview", "id", activity.getPackageName());
+                if (nativeOptionsId == 0) nativeOptionsId = -1;
+            }
+            if (hasOptionsSheetIn(decor)) {
+                optionsOpen = true;
+                return true;
+            }
+            if (!decor.hasWindowFocus()) {
+                for (View root : Windows.roots(activity)) {
+                    if (root == decor) continue;
+                    Activity owner = Windows.owner(root);
+                    if (owner != null && owner != activity) continue;
+                    if (hasOptionsSheetIn(root)) {
+                        optionsOpen = true;
+                        return true;
+                    }
+                }
+            }
+            optionsOpen = false;
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean hasOptionsSheetIn(View root) {
+        if (root == null || root.getVisibility() != View.VISIBLE) return false;
+        if (nativeOptionsId > 0) {
+            View sheet = root.findViewById(nativeOptionsId);
+            if (sheet != null && sheet.isShown() && sheet.getWidth() > 0) return true;
+        }
+        return testIdKey > 0 && hasOptionsRow(root);
+    }
+
+    private boolean hasOptionsRow(View view) {
+        if (view == layer || view.getVisibility() != View.VISIBLE || isOwnOverlayView(view)) return false;
+        if (PlayerOptionsSection.isSheetRow(view.getTag(testIdKey)) && view.getWidth() > 0) return true;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasOptionsRow(group.getChildAt(i))) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -791,6 +1068,8 @@ public final class PlayerOverlay {
         catchBack(true);
         show(lockButton, false);
         show(pill, false);
+        show(danmakuButton, false);
+        show(transcriptionButton, false);
         hintIcon.setOpen(false);
         showHint(0);
         DebugLog.log("Player: screen locked");
@@ -1044,31 +1323,43 @@ public final class PlayerOverlay {
     private final java.util.Set<String> told = new java.util.HashSet<>();
 
     /**
-     * A touch on the lock button is taken here, before the window hands it on: the button sits inside React
-     * Native's views, which give every touch to the app's JavaScript and may have a view of theirs above it that
-     * takes it first. The whole gesture is the button's; a tap (let go on it) locks.
+     * A touch on one of our overlay buttons (screen lock, danmaku toggle, transcription toggle) is taken here,
+     * before the window hands it on: the buttons sit inside React Native's views, which give every touch to the
+     * app's JavaScript and may have a view of theirs above them that takes it first. Only touches starting on a
+     * visible button are consumed; every other touch passes straight through untouched.
      */
-    private boolean lockButtonTouch(MotionEvent event) {
+    private boolean overlayButtonTouch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            buttonGesture = lockButton.getVisibility() == View.VISIBLE && shownAlpha(lockButton) > 0.5f
-                    && onButton(event);
+            View hit = hitOverlayButton(event);
+            activeButton = hit;
             buttonFinger = event.getPointerId(0);
-            buttonTap = buttonGesture;
-            if (buttonGesture) lockButton.setPressed(true);
-            return buttonGesture;
+            buttonTap = hit != null;
+            if (hit != null) {
+                hit.setPressed(true);
+                if (DebugLog.isOn() && hit != lockButton) {
+                    DebugLog.log("Player: toggle touch consumed (" + hit.getContentDescription() + ")");
+                }
+            }
+            return hit != null;
         }
-        if (!buttonGesture) return false;
+        View target = activeButton;
+        if (target == null) return false;
+        if (action == MotionEvent.ACTION_MOVE) {
+            int idx = event.findPointerIndex(buttonFinger);
+            if (idx >= 0) target.setPressed(buttonTap && onOverlayButton(target, event, idx));
+            return true;
+        }
         if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == buttonFinger) {
             buttonTap = false; // the finger that pressed it went up elsewhere: no tap, whatever lifts last
-            lockButton.setPressed(false);
+            target.setPressed(false);
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            buttonGesture = false;
-            lockButton.setPressed(false);
+            activeButton = null;
+            target.setPressed(false);
             if (action == MotionEvent.ACTION_UP && buttonTap && event.getPointerId(0) == buttonFinger
-                    && onButton(event)) {
-                lockButton.performClick();
+                    && onOverlayButton(target, event, 0)) {
+                target.performClick();
             }
         }
         return true;
@@ -1099,21 +1390,51 @@ public final class PlayerOverlay {
         return mine;
     }
 
-    private boolean buttonGesture, buttonTap;
+    private View activeButton;
+    private boolean buttonTap;
     private int buttonFinger;
     private final android.graphics.Rect buttonRect = new android.graphics.Rect();
+    private final int[] hitRects = new int[12];
+    private final int[] hitSlacks = new int[3];
 
-    /** Whether the touch is on the lock button as it shows on screen (a little slack around it, as a finger). */
-    private boolean onButton(MotionEvent event) {
-        if (!lockButton.isAttachedToWindow()) return false;
+    /** Returns the visible overlay button hit by {@code event}, or null when the touch is outside all of them. */
+    private View hitOverlayButton(MotionEvent event) {
         decor.getLocationOnScreen(other);
-        // The log window, dragged over the button, is above it: the touch is the window's.
-        if (LogWindow.covers(event.getX() + other[0], event.getY() + other[1])) return false;
-        lockButton.getLocationOnScreen(at);
-        int slack = theme.dp(6);
-        buttonRect.set(at[0] - slack, at[1] - slack, at[0] + lockButton.getWidth() + slack,
-                at[1] + lockButton.getHeight() + slack);
-        return buttonRect.contains(Math.round(event.getX() + other[0]), Math.round(event.getY() + other[1]));
+        float fx = event.getX() + other[0], fy = event.getY() + other[1];
+        // The log window, dragged over a button, is above it: the touch is the window's.
+        if (LogWindow.covers(fx, fy)) return null;
+        View[] candidates = {lockButton, danmakuButton, transcriptionButton};
+        hitSlacks[0] = theme.dp(6);
+        hitSlacks[1] = theme.dp(2);
+        hitSlacks[2] = theme.dp(2);
+        for (int i = 0; i < candidates.length; i++) {
+            View v = candidates[i];
+            int base = i * 4;
+            if (v.getVisibility() == View.VISIBLE && v.isAttachedToWindow() && shownAlpha(v) > 0.5f) {
+                v.getLocationOnScreen(at);
+                hitRects[base] = at[0];
+                hitRects[base + 1] = at[1];
+                hitRects[base + 2] = at[0] + v.getWidth();
+                hitRects[base + 3] = at[1] + v.getHeight();
+            } else {
+                hitRects[base] = hitRects[base + 1] = hitRects[base + 2] = hitRects[base + 3] = 0;
+            }
+        }
+        int hit = ControlsLayout.closestHit(Math.round(fx), Math.round(fy), hitRects, hitSlacks);
+        return hit >= 0 ? candidates[hit] : null;
+    }
+
+    /** Whether the pointer is still on {@code button} as it shows on screen (with its finger slack). */
+    private boolean onOverlayButton(View button, MotionEvent event, int pointerIndex) {
+        if (button == null || !button.isAttachedToWindow() || button.getVisibility() != View.VISIBLE) return false;
+        decor.getLocationOnScreen(other);
+        float fx = event.getX(pointerIndex) + other[0], fy = event.getY(pointerIndex) + other[1];
+        if (LogWindow.covers(fx, fy)) return false;
+        button.getLocationOnScreen(at);
+        int slack = button == lockButton ? theme.dp(6) : theme.dp(2);
+        buttonRect.set(at[0] - slack, at[1] - slack, at[0] + button.getWidth() + slack,
+                at[1] + button.getHeight() + slack);
+        return buttonRect.contains(Math.round(fx), Math.round(fy));
     }
 
     private void lockedTap() {
@@ -1256,9 +1577,11 @@ public final class PlayerOverlay {
         }
         // Each part undone on its own, whether the lock got that far or not: nothing is left held.
         locked = false;
-        buttonGesture = false;
+        activeButton = null;
         attempt(() -> shield.setVisibility(View.GONE));
         attempt(() -> lockButton.setPressed(false));
+        attempt(() -> danmakuButton.setPressed(false));
+        attempt(() -> transcriptionButton.setPressed(false));
         for (WeakReference<View> hidden : hiddenControls) {
             View view = hidden.get();
             if (view != null) attempt(() -> {
@@ -1273,6 +1596,8 @@ public final class PlayerOverlay {
         attempt(() -> catchBack(false));
         attempt(() -> show(lockButton, false));
         attempt(() -> show(pill, false));
+        attempt(() -> show(danmakuButton, false));
+        attempt(() -> show(transcriptionButton, false));
         failedAt = Math.max(1, SystemClock.uptimeMillis());
         failuresInARow++;
         lockTarget = Integer.MIN_VALUE; // (placed afresh when it comes back)

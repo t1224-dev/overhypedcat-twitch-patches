@@ -108,6 +108,7 @@ public final class MorphedHttpClient implements HttpClient {
         if (Included.songRemoval()) parts.append(parts.length() > 0 ? ", " : "").append("song removal is off");
         if (Included.qualityUnlock()) parts.append(parts.length() > 0 ? ", " : "").append("the quality unlock is off");
         if (Included.danmakuChat()) parts.append(parts.length() > 0 ? ", " : "").append("danmaku chat is off");
+        if (Included.liveTranscription()) parts.append(parts.length() > 0 ? ", " : "").append("live transcription is off");
         return parts.length() > 0 ? parts.toString() : "the patches don't work";
     }
 

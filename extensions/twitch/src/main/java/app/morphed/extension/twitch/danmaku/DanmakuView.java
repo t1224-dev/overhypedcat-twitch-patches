@@ -5,11 +5,15 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+
+import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.patches.DebugLog;
 
 /**
  * Comments flowing right to left over the video, niconico style. The view covers the whole
@@ -57,6 +61,7 @@ public final class DanmakuView extends View implements DanmakuChat.Listener {
     private final List<Flowing> flowing = new ArrayList<>();
     private final ArrayDeque<Queued> queue = new ArrayDeque<>();
     private boolean videoKnown;
+    private boolean drawFailed;
 
     public DanmakuView(Context context) {
         super(context);
@@ -91,26 +96,38 @@ public final class DanmakuView extends View implements DanmakuChat.Listener {
 
     @Override
     public void onMessage(TwitchIrc.Message message) {
+        if (message == null || message.text == null || drawFailed) return;
         // Called on the chat thread; the queue and the drawing live on the main thread.
         post(() -> {
-            if (queue.size() >= QUEUE_MAX) queue.pollFirst();
-            queue.addLast(new Queued(message, SystemClock.uptimeMillis()));
-            invalidate();
+            try {
+                if (drawFailed) return;
+                if (queue.size() >= QUEUE_MAX) queue.pollFirst();
+                queue.addLast(new Queued(message, SystemClock.uptimeMillis()));
+                invalidate();
+            } catch (Throwable t) {
+                Log.e(App.TAG, "Queuing a danmaku comment failed", t);
+                DebugLog.log("PROBLEM Danmaku queue: " + t);
+            }
         });
     }
 
     @Override
     public void onClear(String messageId, String login) {
         post(() -> {
-            flowing.removeIf(comment ->
-                    messageId != null ? messageId.equals(comment.message.id)
-                            : login != null ? login.equalsIgnoreCase(comment.message.login)
-                            : true);
-            queue.removeIf(queued ->
-                    messageId != null ? messageId.equals(queued.message.id)
-                            : login != null ? login.equalsIgnoreCase(queued.message.login)
-                            : true);
-            invalidate();
+            try {
+                flowing.removeIf(comment ->
+                        messageId != null ? messageId.equals(comment.message.id)
+                                : login != null ? login.equalsIgnoreCase(comment.message.login)
+                                : true);
+                queue.removeIf(queued ->
+                        messageId != null ? messageId.equals(queued.message.id)
+                                : login != null ? login.equalsIgnoreCase(queued.message.login)
+                                : true);
+                invalidate();
+            } catch (Throwable t) {
+                Log.e(App.TAG, "Clearing danmaku comments failed", t);
+                DebugLog.log("PROBLEM Danmaku clear: " + t);
+            }
         });
     }
 
@@ -175,32 +192,49 @@ public final class DanmakuView extends View implements DanmakuChat.Listener {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (!videoKnown) return;
-        long now = SystemClock.uptimeMillis();
-        float textSize = textSize();
-        fill.setTextSize(textSize);
-        outline.setTextSize(textSize);
-        outline.setStrokeWidth(Math.max(2f, textSize / 7f));
+        if (!videoKnown || drawFailed || canvas == null) return;
+        try {
+            long now = SystemClock.uptimeMillis();
+            float textSize = textSize();
+            fill.setTextSize(textSize);
+            outline.setTextSize(textSize);
+            outline.setStrokeWidth(Math.max(2f, textSize / 7f));
 
-        flowing.removeIf(comment -> now - comment.startedAt >= CROSS_MS);
-        startQueued(now, textSize);
-        if (flowing.isEmpty()) {
-            if (!queue.isEmpty()) postInvalidateDelayed(120);
-            return;
-        }
+            flowing.removeIf(comment -> now - comment.startedAt >= CROSS_MS);
+            startQueued(now, textSize);
+            if (flowing.isEmpty()) {
+                if (!queue.isEmpty()) postInvalidateDelayed(120);
+                return;
+            }
 
-        canvas.save();
-        canvas.clipRect(video);
-        float laneHeight = textSize * 1.4f;
-        for (Flowing comment : flowing) {
-            float progress = (now - comment.startedAt) / (float) CROSS_MS;
-            float x = video.right - progress * (video.width() + comment.textWidth);
-            float y = video.top + textSize + comment.lane * laneHeight;
-            canvas.drawText(comment.message.text, x, y, outline);
-            canvas.drawText(comment.message.text, x, y, fill);
+            int save = canvas.save();
+            try {
+                canvas.clipRect(video);
+                float laneHeight = textSize * 1.4f;
+                for (Flowing comment : flowing) {
+                    float progress = (now - comment.startedAt) / (float) CROSS_MS;
+                    float x = video.right - progress * (video.width() + comment.textWidth);
+                    float y = video.top + textSize + comment.lane * laneHeight;
+                    canvas.drawText(comment.message.text, x, y, outline);
+                    canvas.drawText(comment.message.text, x, y, fill);
+                }
+            } finally {
+                canvas.restoreToCount(save);
+            }
+            postInvalidateOnAnimation();
+        } catch (Throwable t) {
+            drawFailed = true;
+            flowing.clear();
+            queue.clear();
+            Log.e(App.TAG, "Drawing danmaku failed (stopping draw until re-attached)", t);
+            DebugLog.log("PROBLEM Danmaku draw: " + Log.getStackTraceString(t));
         }
-        canvas.restore();
-        postInvalidateOnAnimation();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        drawFailed = false;
     }
 
     @Override
