@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.0...v1.1.1) (2026-12-12)
+
+### Bug Fixes
+
+* **twitch:** use icons for overlay toggle buttons ([065d98b](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/065d98bca2dcf19fb4fe9c07b4c4ab2ae646ed8a))
+
 ## [1.1.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.0.1...v1.1.0) (2026-12-12)
 
 ### Bug Fixes
