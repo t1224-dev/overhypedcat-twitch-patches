@@ -69,6 +69,8 @@ public final class PlayerOverlay {
     private static final long COMPOSE_READ_GAP_MS = 150;
     /** The controls' parts are their children (classic); looked for a little deeper for other layouts. */
     private static final int PART_DEPTH = 3;
+    /** Bottom-right buttons (mute, fullscreen) can be nested deeper inside RN containers. */
+    private static final int BOTTOM_ROW_DEPTH = 6;
     private static final long HINT_MS = 1200;
     /** The window is looked through for the controls at most this often while they aren't up. */
     private static final long SEARCH_GAP_MS = 60;
@@ -342,11 +344,14 @@ public final class PlayerOverlay {
     public static void scan(Activity activity, View root) {
         if (!Included.songRemoval() && !Included.adBlock() && !Included.qualityUnlock() && !Included.highestQuality()
                 && !Included.danmakuChat() && !Included.liveTranscription()) return;
+        if (activity == null || root == null || activity.isFinishing() || activity.isDestroyed()) return;
+        android.view.Window window = activity.getWindow();
+        if (window == null) return;
         if (testIdKey == 0) {
             testIdKey = activity.getResources().getIdentifier("react_test_id", "id", activity.getPackageName());
             if (testIdKey == 0) testIdKey = -1;
         }
-        View decor = activity.getWindow().getDecorView();
+        View decor = window.getDecorView();
         PlayerOverlay overlay = (PlayerOverlay) decor.getTag(TAG_KEY);
         if (overlay == null) {
             // (the layer is added over the app's content once and stays: adding it lays the window out again)
@@ -362,6 +367,7 @@ public final class PlayerOverlay {
 
     /** The screen went away (left, picture in picture): a lock ends with it. */
     public static void paused(Activity activity) {
+        if (activity == null || activity.getWindow() == null) return;
         PlayerOverlay overlay = (PlayerOverlay) activity.getWindow().getDecorView().getTag(TAG_KEY);
         if (overlay == null || !overlay.locked) return;
         try {
@@ -858,7 +864,7 @@ public final class PlayerOverlay {
             stats.getLocationOnScreen(at);
             int statsTop = at[1], statsRight = at[0] + stats.getWidth(), statsBottom = statsTop + stats.getHeight();
             int[] bottomMetrics = {statsTop, 0}; // [0]=top of bottom row, [1]=right edge of right-hand bottom buttons
-            scanBottomRightControls(controls, stats, statsTop, statsBottom, statsRight, PART_DEPTH, bottomMetrics);
+            scanBottomRightControls(controls, stats, statsTop, statsBottom, statsRight, BOTTOM_ROW_DEPTH, bottomMetrics);
             bar = ControlsLayout.toggles(controlsLeft, controlsTop, controlsRight, controlsBottom,
                     topRowBottom, bottomMetrics[0], bottomMetrics[1], count, size, gap, margin);
         } else if (topAnchor != null) {
@@ -1323,7 +1329,12 @@ public final class PlayerOverlay {
             activeButton = hit;
             buttonFinger = event.getPointerId(0);
             buttonTap = hit != null;
-            if (hit != null) hit.setPressed(true);
+            if (hit != null) {
+                hit.setPressed(true);
+                if (DebugLog.isOn() && hit != lockButton) {
+                    DebugLog.log("Player: toggle touch consumed (" + hit.getContentDescription() + ")");
+                }
+            }
             return hit != null;
         }
         View target = activeButton;
@@ -1388,8 +1399,8 @@ public final class PlayerOverlay {
         if (LogWindow.covers(fx, fy)) return null;
         View[] candidates = {lockButton, danmakuButton, transcriptionButton};
         hitSlacks[0] = theme.dp(6);
-        hitSlacks[1] = theme.dp(3);
-        hitSlacks[2] = theme.dp(3);
+        hitSlacks[1] = theme.dp(2);
+        hitSlacks[2] = theme.dp(2);
         for (int i = 0; i < candidates.length; i++) {
             View v = candidates[i];
             int base = i * 4;
@@ -1414,7 +1425,7 @@ public final class PlayerOverlay {
         float fx = event.getX(pointerIndex) + other[0], fy = event.getY(pointerIndex) + other[1];
         if (LogWindow.covers(fx, fy)) return false;
         button.getLocationOnScreen(at);
-        int slack = button == lockButton ? theme.dp(6) : theme.dp(3);
+        int slack = button == lockButton ? theme.dp(6) : theme.dp(2);
         buttonRect.set(at[0] - slack, at[1] - slack, at[0] + button.getWidth() + slack,
                 at[1] + button.getHeight() + slack);
         return buttonRect.contains(Math.round(fx), Math.round(fy));

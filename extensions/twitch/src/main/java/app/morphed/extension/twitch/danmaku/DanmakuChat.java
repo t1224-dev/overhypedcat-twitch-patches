@@ -95,10 +95,15 @@ public final class DanmakuChat {
 
     /** Stops reading (the screen went away); the next sync starts again if still wanted. */
     public static void stop() {
-        synchronized (LOCK) {
-            wantedChannel = null;
-            status = "";
-            closeSocketLocked();
+        try {
+            synchronized (LOCK) {
+                wantedChannel = null;
+                status = "";
+                closeSocketLocked();
+            }
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Danmaku chat stop failed", t);
+            DebugLog.log("PROBLEM Danmaku chat stop: " + t);
         }
     }
 
@@ -121,27 +126,34 @@ public final class DanmakuChat {
 
     private static void run() {
         long backoff = RECONNECT_MIN_MS;
-        while (true) {
-            String channel = wanted();
-            if (channel == null) return;
-            try {
-                read(channel);
-                backoff = RECONNECT_MIN_MS;
-            } catch (Throwable t) {
-                if (channel.equals(wanted())) {
-                    status = "Chat connection lost, retrying…";
-                    DebugLog.log("Danmaku: chat connection to #" + channel + " failed: " + t);
+        try {
+            while (true) {
+                String channel = wanted();
+                if (channel == null) return;
+                try {
+                    read(channel);
+                    backoff = RECONNECT_MIN_MS;
+                } catch (Throwable t) {
+                    if (channel.equals(wanted())) {
+                        status = "Chat connection lost, retrying…";
+                        DebugLog.log("Danmaku: chat connection to #" + channel + " failed: " + t);
+                    }
                 }
+                if (wanted() == null) return;
+                // A channel switch closes the socket, which lands here: rejoin at once, no backoff.
+                if (!channel.equals(wanted())) continue;
+                try {
+                    Thread.sleep(backoff);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                backoff = Math.min(RECONNECT_MAX_MS, backoff * 2);
             }
-            if (wanted() == null) return;
-            // A channel switch closes the socket, which lands here: rejoin at once, no backoff.
-            if (!channel.equals(wanted())) continue;
-            try {
-                Thread.sleep(backoff);
-            } catch (InterruptedException e) {
-                return;
-            }
-            backoff = Math.min(RECONNECT_MAX_MS, backoff * 2);
+        } catch (Throwable t) {
+            // Never let an unexpected Throwable escape this background thread and crash Twitch.
+            Log.e(App.TAG, "Danmaku chat loop failed", t);
+            DebugLog.log("PROBLEM Danmaku chat loop: " + Log.getStackTraceString(t));
+            status = "";
         }
     }
 

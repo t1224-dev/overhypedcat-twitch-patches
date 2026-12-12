@@ -19,7 +19,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import app.morphed.extension.twitch.App;
 import app.morphed.extension.twitch.Included;
@@ -33,8 +37,9 @@ import app.morphed.extension.twitch.settings.PatchSettings;
  *
  * <p>Audio PCM is tapped from Twitch's IVS {@code AudioTrackRenderer} (48 kHz stereo/mono), downsampled to
  * 16 kHz mono into a bounded non-blocking ring buffer, segmented by Silero VAD (with a pure-Java energy VAD
- * fallback), and decoded on a background thread. All failures (download, SHA-256 verification, native
- * {@code .so} load, model init, or decode exception) are contained here so Twitch never crashes.
+ * fallback), and decoded on a single serialized background worker. All failures (download, SHA-256
+ * verification, native {@code .so} load, model init, or decode exception) are contained here so Twitch
+ * never crashes.
  */
 public final class LiveTranscription {
     public interface StatusListener {
@@ -51,6 +56,7 @@ public final class LiveTranscription {
     private static final int VAD_WINDOW_SAMPLES = SpeechSegmenter.FRAME_SAMPLES; // 512 samples (32 ms)
     private static final long IDLE_RELEASE_MS = 2 * 60_000L;
     private static final long PROGRESS_THROTTLE_MS = 200L;
+    static final int MAX_CONSECUTIVE_DECODE_FAILURES = 5;
 
     private static final CopyOnWriteArrayList<StatusListener> STATUS_LISTENERS = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<SubtitleListener> SUBTITLE_LISTENERS = new CopyOnWriteArrayList<>();
@@ -58,22 +64,33 @@ public final class LiveTranscription {
     private static final Object LIFECYCLE_LOCK = new Object();
     private static final Object AUDIO_LOCK = new Object();
 
+    /** Single serialized worker so rapid OFF->ON toggles never overlap downloads or double-load ONNX models. */
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "TwitchMorphed-transcribe");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final AtomicLong GENERATION = new AtomicLong(0L);
+
     private static final PcmRingBuffer RING = new PcmRingBuffer(RING_CAPACITY_SAMPLES);
     private static final AudioResampler RESAMPLER = new AudioResampler(48_000);
     private static float[] pcmScratch = new float[0];
 
     private static volatile boolean acceptingAudio;
+    private static volatile boolean wakeOnAudio;
     private static volatile long lastAudioUptimeMs;
     private static volatile TranscriptionState state = TranscriptionState.off();
+    private static volatile Boolean cachedLooksReady;
 
     private static volatile boolean nativeLoaded;
     private static volatile boolean nativePreloaded;
     private static volatile boolean nativePreloadChecked;
 
-    private static Thread workerThread;
+    private static Future<?> activeTask;
     private static AtomicBoolean cancelSignal = new AtomicBoolean(false);
     private static volatile boolean resetRequested;
     private static String activeChannel;
+    private static boolean wasVod;
 
     static {
         PatchSettings.addListener((key, on) -> {
@@ -105,7 +122,7 @@ public final class LiveTranscription {
         SUBTITLE_LISTENERS.remove(listener);
     }
 
-    /** Current status for the player's Options row. */
+    /** Current status for the player's Options row and toggle button (non-blocking, zero filesystem I/O on frames). */
     public static TranscriptionState status() {
         try {
             if (!Included.liveTranscription()) return TranscriptionState.off();
@@ -132,41 +149,51 @@ public final class LiveTranscription {
     /**
      * Called periodically while a player is on screen (from {@link SubtitleOverlay}) to keep
      * transcription synced with the switch, channel switches, and live-vs-VOD state.
+     * Never restarts a worker that released native memory into {@link TranscriptionState.Phase#IDLE};
+     * only incoming live audio wakes an idle engine.
      */
     public static void sync() {
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription()) {
-                if (acceptingAudio || workerThread != null) stop();
+                if (acceptingAudio || wakeOnAudio || workerRunningReady()) stop();
                 return;
             }
             String channel = PatchSettings.watchingChannel();
             boolean vod = PatchSettings.watchingVideo();
-            boolean channelChanged = false;
+            boolean shouldClear = false;
             synchronized (LIFECYCLE_LOCK) {
-                if (channel == null ? activeChannel != null : !channel.equals(activeChannel)) {
-                    activeChannel = channel;
-                    channelChanged = true;
-                }
+                boolean channelChanged = channel == null ? activeChannel != null : !channel.equals(activeChannel);
+                boolean enteredVod = vod && !wasVod;
+                activeChannel = channel;
+                wasVod = vod;
+                shouldClear = channelChanged || enteredVod;
             }
-            if (channelChanged || vod) {
+            if (shouldClear) {
                 RING.clear();
                 resetRequested = true;
                 notifyClear();
             }
-            if (state.phase != TranscriptionState.Phase.ERROR) {
+
+            TranscriptionState.Phase phase = state.phase;
+            if (vod) {
+                acceptingAudio = false;
+                if (phase != TranscriptionState.Phase.IDLE
+                        && phase != TranscriptionState.Phase.ERROR
+                        && phase != TranscriptionState.Phase.DOWNLOADING) {
+                    publish(TranscriptionState.waiting(true));
+                }
+                return;
+            }
+
+            if (phase != TranscriptionState.Phase.ERROR && phase != TranscriptionState.Phase.IDLE) {
                 startIfNeeded();
             }
-            // Update waiting status when loaded but no live audio is arriving (e.g. VOD or paused).
-            if (state.phase == TranscriptionState.Phase.LISTENING
-                    || state.phase == TranscriptionState.Phase.WAITING) {
-                if (vod) {
-                    acceptingAudio = false;
-                    publish(TranscriptionState.waiting(true));
-                } else if (!Watching.active() || SystemClock.uptimeMillis() - lastAudioUptimeMs > 4_000L) {
-                    if (workerRunningReady()) {
-                        acceptingAudio = true;
-                        publish(TranscriptionState.waiting(false));
-                    }
+
+            // Update waiting status when loaded but no live audio is arriving (e.g. paused or between streams).
+            if (phase == TranscriptionState.Phase.LISTENING || phase == TranscriptionState.Phase.WAITING) {
+                if (workerRunningReady() && (!Watching.active() || SystemClock.uptimeMillis() - lastAudioUptimeMs > 4_000L)) {
+                    acceptingAudio = true;
+                    publish(TranscriptionState.waiting(false));
                 }
             }
         } catch (Throwable t) {
@@ -178,10 +205,9 @@ public final class LiveTranscription {
     public static void stop() {
         try {
             stopWorkerLocked();
-            acceptingAudio = false;
             RING.clear();
             notifyClear();
-            publish(assetsLookReady() ? TranscriptionState.off() : TranscriptionState.notDownloaded());
+            publish(refreshAssetsLookReady() ? TranscriptionState.off() : TranscriptionState.notDownloaded());
         } catch (Throwable t) {
             Log.e(App.TAG, "Live transcription stop failed", t);
         }
@@ -192,7 +218,11 @@ public final class LiveTranscription {
      * Must never block or throw.
      */
     public static void onAudio(float[] left, float[] right, int frames, int sampleRate) {
-        if (!acceptingAudio || frames <= 0 || left == null) return;
+        if (frames <= 0 || left == null) return;
+        if (!acceptingAudio) {
+            if (wakeOnAudio) wakeFromIdle();
+            return;
+        }
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) {
                 return;
@@ -218,7 +248,11 @@ public final class LiveTranscription {
      * Must never block or throw.
      */
     public static void onRawPcm(ByteBuffer buffer, int size, int channels, int sampleRate) {
-        if (!acceptingAudio || buffer == null || size <= 0 || channels <= 0) return;
+        if (buffer == null || size <= 0 || channels <= 0) return;
+        if (!acceptingAudio) {
+            if (wakeOnAudio) wakeFromIdle();
+            return;
+        }
         try {
             if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) {
                 return;
@@ -256,84 +290,124 @@ public final class LiveTranscription {
 
     // --- internal lifecycle
 
-    private static void startIfNeeded() {
-        synchronized (LIFECYCLE_LOCK) {
-            if (!Included.liveTranscription() || !PatchSettings.liveTranscription()) return;
-            if (workerThread != null && workerThread.isAlive()) return;
-            AtomicBoolean signal = new AtomicBoolean(false);
-            cancelSignal = signal;
-            Thread t = new Thread(() -> runWorker(signal), "TwitchMorphed-transcribe");
-            t.setDaemon(true);
-            workerThread = t;
-            t.start();
+    private static void wakeFromIdle() {
+        if (!wakeOnAudio) return;
+        try {
+            if (!Included.liveTranscription() || !PatchSettings.liveTranscription()
+                    || PatchSettings.watchingVideo() || !Watching.active()) {
+                return;
+            }
+            synchronized (LIFECYCLE_LOCK) {
+                if (!wakeOnAudio) return;
+                wakeOnAudio = false;
+                DebugLog.log("Live transcription: live audio arrived, waking from IDLE");
+                startIfNeededLocked();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
-    private static void stopWorkerLocked() {
-        Thread toStop;
+    private static void startIfNeeded() {
         synchronized (LIFECYCLE_LOCK) {
-            cancelSignal.set(true);
-            toStop = workerThread;
-            workerThread = null;
+            startIfNeededLocked();
         }
-        if (toStop != null) toStop.interrupt();
+    }
+
+    private static void startIfNeededLocked() {
+        if (!Included.liveTranscription() || !PatchSettings.liveTranscription()) return;
+        if (activeTask != null && !activeTask.isDone() && !cancelSignal.get()) return;
+        cancelSignal.set(true);
+        if (activeTask != null) activeTask.cancel(true);
+        long gen = GENERATION.incrementAndGet();
+        AtomicBoolean signal = new AtomicBoolean(false);
+        cancelSignal = signal;
+        wakeOnAudio = false;
+        activeTask = WORKER.submit(() -> runWorker(gen, signal));
+    }
+
+    private static void stopWorkerLocked() {
+        Future<?> toCancel;
+        synchronized (LIFECYCLE_LOCK) {
+            GENERATION.incrementAndGet();
+            cancelSignal.set(true);
+            wakeOnAudio = false;
+            acceptingAudio = false;
+            toCancel = activeTask;
+            activeTask = null;
+        }
+        if (toCancel != null) toCancel.cancel(true);
     }
 
     private static boolean workerRunningReady() {
         synchronized (LIFECYCLE_LOCK) {
-            return workerThread != null && workerThread.isAlive() && !cancelSignal.get();
+            return activeTask != null && !activeTask.isDone() && !cancelSignal.get();
         }
     }
 
-    private static void runWorker(AtomicBoolean cancelled) {
+    private static boolean isCurrent(long gen, AtomicBoolean cancelled) {
+        return !cancelled.get() && GENERATION.get() == gen;
+    }
+
+    private static void runWorker(long gen, AtomicBoolean cancelled) {
+        if (!isCurrent(gen, cancelled)) return;
         OfflineRecognizer recognizer = null;
         Vad vad = null;
+        boolean idleReleased = false;
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             Context context = App.application();
             if (context == null) {
-                fail("App context unavailable", null, cancelled);
+                fail("App context unavailable", null, gen, cancelled);
                 return;
             }
             File baseDir = assetDir(context);
             checkPreloadedNative();
             String abi = ModelAssets.selectAbi(supportedAbis());
 
-            // 1. Download & SHA-256 verify assets if missing or corrupted.
-            if (!ModelAssets.allVerified(baseDir, abi, nativePreloaded)) {
+            // 1. Verify assets via stamp cache (or download & SHA-256 verify if missing/changed).
+            if (!ModelAssets.allVerifiedCached(baseDir, abi, nativePreloaded, cancelled)) {
+                if (!isCurrent(gen, cancelled)) return;
                 DebugLog.log("Live transcription: downloading model assets to " + baseDir + " (abi=" + abi + ")");
                 final long[] lastUpdateMs = {0L};
                 final int[] lastPct = {-1};
-                publish(TranscriptionState.downloading(0, ModelAssets.totalDownloadBytes(!nativePreloaded), "Preparing…"));
+                publishIfCurrent(gen, cancelled,
+                        TranscriptionState.downloading(0, ModelAssets.totalDownloadBytes(!nativePreloaded), "Preparing…"));
                 ModelAssets.ensureReady(baseDir, abi, nativePreloaded, cancelled, (done, total, file) -> {
+                    if (!isCurrent(gen, cancelled)) return;
                     long now = SystemClock.uptimeMillis();
                     int pct = TranscriptionState.percentOf(done, total);
                     if (pct != lastPct[0] || now - lastUpdateMs[0] >= PROGRESS_THROTTLE_MS) {
                         lastPct[0] = pct;
                         lastUpdateMs[0] = now;
-                        publish(TranscriptionState.downloading(done, total, file));
+                        publishIfCurrent(gen, cancelled, TranscriptionState.downloading(done, total, file));
                     }
                 });
+                cachedLooksReady = Boolean.TRUE;
                 DebugLog.log("Live transcription: assets downloaded and SHA-256 verified");
+            } else {
+                cachedLooksReady = Boolean.TRUE;
             }
-            if (cancelled.get()) return;
+            if (!isCurrent(gen, cancelled)) return;
 
             // 2. Load native sherpa-onnx library.
-            publish(TranscriptionState.loading());
-            loadNativeLibrary(baseDir, abi);
-            if (cancelled.get()) return;
+            publishIfCurrent(gen, cancelled, TranscriptionState.loading());
+            loadNativeLibrary(baseDir, abi, cancelled);
+            if (!isCurrent(gen, cancelled)) return;
 
             // 3. Initialize ReazonSpeech recognizer and Silero VAD (with pure-Java fallback VAD).
             recognizer = createRecognizer(baseDir);
             vad = tryCreateVad(baseDir);
-            if (cancelled.get()) return;
+            if (!isCurrent(gen, cancelled)) return;
 
             SpeechSegmenter fallbackVad = vad == null ? new SpeechSegmenter() : null;
             RING.clear();
             resetRequested = false;
             lastAudioUptimeMs = SystemClock.uptimeMillis();
-            acceptingAudio = !PatchSettings.watchingVideo();
-            publish(PatchSettings.watchingVideo()
+            synchronized (LIFECYCLE_LOCK) {
+                if (!isCurrent(gen, cancelled)) return;
+                acceptingAudio = !PatchSettings.watchingVideo();
+            }
+            publishIfCurrent(gen, cancelled, PatchSettings.watchingVideo()
                     ? TranscriptionState.waiting(true)
                     : TranscriptionState.listening());
             DebugLog.log("Live transcription: ready (vad=" + (vad != null ? "silero" : "energy-fallback")
@@ -343,8 +417,9 @@ public final class LiveTranscription {
             float[] drainBuf = new float[VAD_WINDOW_SAMPLES * 4];
             float[] frameBuf = new float[VAD_WINDOW_SAMPLES];
             int frameFill = 0;
+            int consecutiveDecodeFailures = 0;
 
-            while (!cancelled.get() && PatchSettings.liveTranscription()) {
+            while (isCurrent(gen, cancelled) && PatchSettings.liveTranscription()) {
                 if (resetRequested) {
                     resetRequested = false;
                     RING.clear();
@@ -357,21 +432,33 @@ public final class LiveTranscription {
                 }
 
                 if (PatchSettings.watchingVideo()) {
-                    acceptingAudio = false;
+                    synchronized (LIFECYCLE_LOCK) {
+                        if (isCurrent(gen, cancelled)) acceptingAudio = false;
+                    }
                     if (state.phase != TranscriptionState.Phase.WAITING) {
-                        publish(TranscriptionState.waiting(true));
+                        publishIfCurrent(gen, cancelled, TranscriptionState.waiting(true));
+                    }
+                    long idleMs = SystemClock.uptimeMillis() - lastAudioUptimeMs;
+                    if (idleMs > IDLE_RELEASE_MS) {
+                        DebugLog.log("Live transcription: VOD/idle for 2 min, releasing native model memory (IDLE)");
+                        idleReleased = true;
+                        break;
                     }
                     sleepQuietly(250);
                     continue;
                 }
-                acceptingAudio = true;
+                synchronized (LIFECYCLE_LOCK) {
+                    if (!isCurrent(gen, cancelled)) break;
+                    acceptingAudio = true;
+                }
 
                 int n = RING.read(drainBuf, drainBuf.length);
                 if (n == 0) {
                     long idleMs = SystemClock.uptimeMillis() - lastAudioUptimeMs;
                     if (idleMs > IDLE_RELEASE_MS) {
-                        // Release ~200 MB of native ONNX memory while paused/away; sync() restarts when needed.
-                        DebugLog.log("Live transcription: idle for 2 min, releasing native model memory");
+                        // Release ~200 MB of native ONNX memory while paused/away; only incoming live audio wakes it.
+                        DebugLog.log("Live transcription: idle for 2 min, releasing native model memory (IDLE)");
+                        idleReleased = true;
                         break;
                     }
                     sleepQuietly(35);
@@ -380,11 +467,12 @@ public final class LiveTranscription {
 
                 if (state.phase != TranscriptionState.Phase.LISTENING
                         && state.phase != TranscriptionState.Phase.TRANSCRIBING) {
-                    publish(TranscriptionState.listening());
+                    publishIfCurrent(gen, cancelled, TranscriptionState.listening());
                 }
 
                 int offset = 0;
-                while (offset < n && !cancelled.get()) {
+                boolean abortOnDecodeErrors = false;
+                while (offset < n && isCurrent(gen, cancelled)) {
                     int take = Math.min(VAD_WINDOW_SAMPLES - frameFill, n - offset);
                     System.arraycopy(drainBuf, offset, frameBuf, frameFill, take);
                     frameFill += take;
@@ -394,33 +482,55 @@ public final class LiveTranscription {
 
                     if (vad != null) {
                         vad.acceptWaveform(frameBuf);
-                        while (!vad.empty() && !cancelled.get()) {
+                        while (!vad.empty() && isCurrent(gen, cancelled)) {
                             SpeechSegment seg = vad.front();
                             vad.pop();
                             if (seg != null && seg.samples != null && seg.samples.length > 0) {
-                                decodeSegment(recognizer, seg.samples, cancelled);
+                                Throwable err = decodeSegmentSafely(recognizer, seg.samples, gen, cancelled);
+                                if (err == null) {
+                                    consecutiveDecodeFailures = 0;
+                                } else {
+                                    consecutiveDecodeFailures++;
+                                    if (shouldAbortDecode(err, consecutiveDecodeFailures)) {
+                                        fail(errorSummary(err), Messages.of(err), gen, cancelled);
+                                        abortOnDecodeErrors = true;
+                                        break;
+                                    }
+                                }
                             }
                         }
+                        if (abortOnDecodeErrors) break;
                     } else if (fallbackVad != null) {
                         float[] seg = fallbackVad.accept(frameBuf);
                         if (seg != null && seg.length > 0) {
-                            decodeSegment(recognizer, seg, cancelled);
+                            Throwable err = decodeSegmentSafely(recognizer, seg, gen, cancelled);
+                            if (err == null) {
+                                consecutiveDecodeFailures = 0;
+                            } else {
+                                consecutiveDecodeFailures++;
+                                if (shouldAbortDecode(err, consecutiveDecodeFailures)) {
+                                    fail(errorSummary(err), Messages.of(err), gen, cancelled);
+                                    abortOnDecodeErrors = true;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
+                if (abortOnDecodeErrors) break;
             }
         } catch (ModelAssets.CancelledException ignored) {
-            DebugLog.log("Live transcription: download cancelled");
+            DebugLog.log("Live transcription: download/verify cancelled");
         } catch (UnsatisfiedLinkError e) {
             Log.e(App.TAG, "Live transcription native library load failed", e);
-            fail("Native library load failed", Messages.of(e), cancelled);
+            fail("Native library load failed", Messages.of(e), gen, cancelled);
         } catch (Throwable t) {
-            if (!cancelled.get()) {
+            if (isCurrent(gen, cancelled)) {
                 Log.e(App.TAG, "Live transcription failed", t);
-                fail(errorSummary(t), Messages.of(t), cancelled);
+                fail(errorSummary(t), Messages.of(t), gen, cancelled);
             }
         } finally {
-            acceptingAudio = false;
+            // Always release native memory on this single worker thread before any next task can run.
             if (vad != null) {
                 try {
                     vad.release();
@@ -434,13 +544,47 @@ public final class LiveTranscription {
                 }
             }
             synchronized (LIFECYCLE_LOCK) {
-                if (workerThread == Thread.currentThread()) workerThread = null;
+                // Never overwrite acceptingAudio/state belonging to a newer generation.
+                if (GENERATION.get() == gen) {
+                    acceptingAudio = false;
+                    activeTask = null;
+                    if (idleReleased && !cancelled.get() && PatchSettings.liveTranscription()) {
+                        wakeOnAudio = true;
+                        publish(TranscriptionState.idle());
+                    }
+                }
             }
         }
     }
 
-    private static void decodeSegment(OfflineRecognizer recognizer, float[] samples, AtomicBoolean cancelled) {
-        if (cancelled.get()) return;
+    /** Returns null on success, or the caught Throwable for per-segment failure tracking. */
+    private static Throwable decodeSegmentSafely(
+            OfflineRecognizer recognizer,
+            float[] samples,
+            long gen,
+            AtomicBoolean cancelled) {
+        try {
+            decodeSegment(recognizer, samples, gen, cancelled);
+            return null;
+        } catch (Throwable t) {
+            if (!isCurrent(gen, cancelled)) return null;
+            Log.w(App.TAG, "Live transcription segment decode failed", t);
+            DebugLog.log("Live transcription: segment decode failed: " + Messages.of(t));
+            return t;
+        }
+    }
+
+    static boolean shouldAbortDecode(Throwable error, int consecutiveFailures) {
+        if (error instanceof OutOfMemoryError || error instanceof LinkageError) return true;
+        return consecutiveFailures >= MAX_CONSECUTIVE_DECODE_FAILURES;
+    }
+
+    private static void decodeSegment(
+            OfflineRecognizer recognizer,
+            float[] samples,
+            long gen,
+            AtomicBoolean cancelled) {
+        if (!isCurrent(gen, cancelled)) return;
         // Skip ultra-short spikes (< 0.2 s) or overly long buffers (> 15 s) to protect latency/RAM.
         if (samples.length < AudioResampler.TARGET_RATE / 5) return;
         float[] input = samples;
@@ -448,7 +592,7 @@ public final class LiveTranscription {
         if (input.length > maxSamples) {
             input = java.util.Arrays.copyOf(input, maxSamples);
         }
-        publish(TranscriptionState.transcribing());
+        publishIfCurrent(gen, cancelled, TranscriptionState.transcribing());
         OfflineStream stream = null;
         try {
             stream = recognizer.createStream();
@@ -456,7 +600,7 @@ public final class LiveTranscription {
             recognizer.decode(stream);
             OfflineRecognizerResult result = recognizer.getResult(stream);
             String text = result != null ? SubtitleBuffer.normalize(result.text) : "";
-            if (!text.isEmpty() && !cancelled.get()) {
+            if (!text.isEmpty() && isCurrent(gen, cancelled)) {
                 notifySubtitle(text);
             }
         } finally {
@@ -466,13 +610,13 @@ public final class LiveTranscription {
                 } catch (Throwable ignored) {
                 }
             }
-            if (!cancelled.get() && PatchSettings.liveTranscription()) {
-                publish(TranscriptionState.listening());
+            if (isCurrent(gen, cancelled) && PatchSettings.liveTranscription()) {
+                publishIfCurrent(gen, cancelled, TranscriptionState.listening());
             }
         }
     }
 
-    private static void loadNativeLibrary(File baseDir, String abi) throws Exception {
+    private static void loadNativeLibrary(File baseDir, String abi, AtomicBoolean cancelled) throws Exception {
         if (nativeLoaded) return;
         synchronized (LiveTranscription.class) {
             if (nativeLoaded) return;
@@ -481,7 +625,7 @@ public final class LiveTranscription {
                 nativeLoaded = true;
                 return;
             }
-            List<File> libs = ModelAssets.verifiedNativeLibs(baseDir, abi);
+            List<File> libs = ModelAssets.verifiedNativeLibs(baseDir, abi, cancelled);
             for (File lib : libs) {
                 DebugLog.log("Live transcription: System.load(" + lib.getAbsolutePath() + ")");
                 System.load(lib.getAbsolutePath());
@@ -554,9 +698,17 @@ public final class LiveTranscription {
     }
 
     private static boolean assetsLookReady() {
+        Boolean cached = cachedLooksReady;
+        if (cached != null) return cached;
+        return refreshAssetsLookReady();
+    }
+
+    private static boolean refreshAssetsLookReady() {
         Context context = App.application();
         if (context == null) return false;
-        return ModelAssets.looksReady(assetDir(context), ModelAssets.selectAbi(supportedAbis()), nativePreloaded);
+        boolean ready = ModelAssets.looksReady(assetDir(context), ModelAssets.selectAbi(supportedAbis()), nativePreloaded);
+        cachedLooksReady = ready;
+        return ready;
     }
 
     private static String[] supportedAbis() {
@@ -567,19 +719,29 @@ public final class LiveTranscription {
         }
     }
 
-    private static String errorSummary(Throwable t) {
+    static String errorSummary(Throwable t) {
         String msg = t.getMessage();
+        if (msg != null && msg.contains("storage space")) return "Not enough storage";
         if (msg != null && msg.contains("SHA-256")) return "Verification failed";
         if (t instanceof java.io.IOException) return "Download failed";
         if (t instanceof LinkageError || t instanceof SecurityException) return "Native library load failed";
         return "Transcription error";
     }
 
-    private static void fail(String summary, String detail, AtomicBoolean cancelled) {
-        if (cancelled.get()) return;
-        acceptingAudio = false;
+    private static void fail(String summary, String detail, long gen, AtomicBoolean cancelled) {
+        if (!isCurrent(gen, cancelled)) return;
+        synchronized (LIFECYCLE_LOCK) {
+            if (!isCurrent(gen, cancelled)) return;
+            acceptingAudio = false;
+            wakeOnAudio = false;
+        }
         DebugLog.log("Live transcription: PROBLEM " + summary + (detail != null ? " — " + detail : ""));
         publish(TranscriptionState.error(summary, detail));
+    }
+
+    private static void publishIfCurrent(long gen, AtomicBoolean cancelled, TranscriptionState next) {
+        if (!isCurrent(gen, cancelled)) return;
+        publish(next);
     }
 
     private static void publish(TranscriptionState next) {

@@ -171,13 +171,17 @@ public final class ControlsLayout {
         int top = bottomRowTop - gap - size;
         if (top < safeTop + gap) {
             int room = bottomRowTop - safeTop;
-            if (room >= size) {
+            // Only place between top and bottom rows if it fits strictly above bottomRowTop
+            // (never overlap the mute/fullscreen row).
+            if (room >= size + 4) {
                 top = safeTop + (room - size) / 2;
             } else {
-                top = Math.max(controlsTop, Math.min(top, controlsBottom - size));
+                return ToggleBar.hidden();
             }
         }
-        top = Math.max(controlsTop, Math.min(top, controlsBottom - size));
+        if (top < controlsTop || top + size > bottomRowTop || top + size > controlsBottom) {
+            return ToggleBar.hidden();
+        }
         return new ToggleBar(left, top, size, gap, count, true);
     }
 

@@ -11,6 +11,7 @@ public final class TranscriptionState {
         NOT_DOWNLOADED,
         DOWNLOADING,
         LOADING,
+        IDLE,
         WAITING,
         LISTENING,
         TRANSCRIBING,
@@ -50,6 +51,10 @@ public final class TranscriptionState {
 
     public static TranscriptionState loading() {
         return new TranscriptionState(Phase.LOADING, -1, "Loading model…", null, false);
+    }
+
+    public static TranscriptionState idle() {
+        return new TranscriptionState(Phase.IDLE, -1, "Standby", null, false);
     }
 
     public static TranscriptionState waiting(boolean pastBroadcast) {

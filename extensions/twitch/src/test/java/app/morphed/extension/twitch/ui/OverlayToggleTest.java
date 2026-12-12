@@ -97,6 +97,9 @@ public class OverlayToggleTest {
         assertFalse(ControlsLayout.toggles(0, 0, 1080, 700, 100, 600, 1060, 0, 95, 21, 32).shown);
         assertFalse(ControlsLayout.toggles(0, 0, 180, 700, 100, 600, 170, 2, 95, 21, 32).shown);
         assertFalse(ControlsLayout.toggles(0, 0, 1080, 60, 0, 60, 1060, 1, 95, 21, 32).shown);
+        // When vertical space between top row and bottom row cannot fit buttons without overlapping
+        // the bottom row (mute/fullscreen), hide toggles instead of overlapping fullscreen button.
+        assertFalse(ControlsLayout.toggles(0, 0, 1080, 320, 150, 220, 1060, 2, 95, 21, 32).shown);
     }
 
     @Test
@@ -193,6 +196,10 @@ public class OverlayToggleTest {
 
         ToggleButtonState transcribing = ToggleButtonState.transcription(true, TranscriptionState.transcribing());
         assertEquals(ToggleButtonState.Visual.ON, transcribing.visual);
+
+        ToggleButtonState idle = ToggleButtonState.transcription(true, TranscriptionState.idle());
+        assertEquals(ToggleButtonState.Visual.ON, idle.visual);
+        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, idle.label);
 
         ToggleButtonState err = ToggleButtonState.transcription(
                 true, TranscriptionState.error("Download failed", "timeout"));

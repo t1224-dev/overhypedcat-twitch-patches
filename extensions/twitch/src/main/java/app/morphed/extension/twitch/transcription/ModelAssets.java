@@ -1,13 +1,18 @@
 package app.morphed.extension.twitch.transcription;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -22,18 +27,25 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Pinned model and native library assets for Live transcription, plus streaming HTTPS download,
- * SHA-256 verification, and AAR {@code .so} extraction.
+ * SHA-256 verification, verified-stamp caching, and AAR {@code .so} extraction.
  *
- * <p>Every downloaded artifact is pinned by exact URL and SHA-256. Files are written to a temporary
- * path, hashed incrementally, and atomically promoted only on an exact hash match.
+ * <p>Every downloaded artifact is pinned by exact URL, size, and SHA-256. Files are written to
+ * per-run unique temporary paths with a strict byte ceiling, hashed incrementally, and atomically
+ * promoted only on an exact size and hash match.
  */
 public final class ModelAssets {
     public static final String ASSET_DIR_NAME = "live_transcription_v1";
+
+    private static final String VERIFIED_CACHE_FILE = ".verified-v1";
+    static final long FREE_SPACE_HEADROOM_BYTES = 32L * 1024L * 1024L;
 
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final int MAX_REDIRECTS = 8;
     private static final int IO_BUFFER_BYTES = 65_536;
+
+    /** Serializes downloads/extractions/cache writes across threads as defense-in-depth. */
+    private static final Object DOWNLOAD_LOCK = new Object();
 
     // Official sherpa-onnx v2.0.4 Android AAR (static-linked ONNX Runtime: single self-contained .so for arm64/armv7/x86_64).
     public static final Artifact SHERPA_AAR = new Artifact(
@@ -168,6 +180,18 @@ public final class ModelAssets {
         }
     }
 
+    static final class VerifiedStamp {
+        final long size;
+        final long lastModified;
+        final String sha256;
+
+        VerifiedStamp(long size, long lastModified, String sha256) {
+            this.size = size;
+            this.lastModified = lastModified;
+            this.sha256 = sha256;
+        }
+    }
+
     private ModelAssets() {
     }
 
@@ -213,21 +237,67 @@ public final class ModelAssets {
 
     /** Verifies every model file (and extracted native libs if needed) with SHA-256. */
     public static boolean allVerified(File baseDir, String abi, boolean nativePreloaded) throws IOException {
+        return allVerified(baseDir, abi, nativePreloaded, null);
+    }
+
+    /** Verifies every model file (and extracted native libs if needed) with SHA-256, honouring cancellation. */
+    public static boolean allVerified(
+            File baseDir,
+            String abi,
+            boolean nativePreloaded,
+            AtomicBoolean cancelled) throws IOException {
         if (!looksReady(baseDir, abi, nativePreloaded)) return false;
         for (Artifact artifact : MODEL_ARTIFACTS) {
-            if (!verifyFile(new File(baseDir, artifact.fileName), artifact.sizeBytes, artifact.sha256)) {
+            if (!verifyFile(new File(baseDir, artifact.fileName), artifact.sizeBytes, artifact.sha256, cancelled)) {
                 return false;
             }
         }
         if (!nativePreloaded) {
             File libDir = nativeLibDir(baseDir, abi);
             for (NativeLibSpec lib : ABI_LIBS.get(abi)) {
-                if (!verifyFile(new File(libDir, lib.fileName), lib.sizeBytes, lib.sha256)) {
+                if (!verifyFile(new File(libDir, lib.fileName), lib.sizeBytes, lib.sha256, cancelled)) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    /**
+     * Verifies every required asset using the persisted verification stamp cache (size + lastModified + pinned SHA-256),
+     * only hashing files whose stamp is absent or out of date. Avoids re-hashing ~205 MB on every worker restart.
+     */
+    public static boolean allVerifiedCached(
+            File baseDir,
+            String abi,
+            boolean nativePreloaded,
+            AtomicBoolean cancelled) throws IOException {
+        synchronized (DOWNLOAD_LOCK) {
+            if (!looksReady(baseDir, abi, nativePreloaded)) return false;
+            Map<String, VerifiedStamp> cache = loadVerifiedCache(baseDir);
+            boolean dirty = false;
+            for (Artifact artifact : MODEL_ARTIFACTS) {
+                File f = new File(baseDir, artifact.fileName);
+                String key = artifact.fileName;
+                if (matchesStamp(cache.get(key), f, artifact.sizeBytes, artifact.sha256)) continue;
+                if (!verifyFile(f, artifact.sizeBytes, artifact.sha256, cancelled)) return false;
+                cache.put(key, new VerifiedStamp(f.length(), f.lastModified(), artifact.sha256));
+                dirty = true;
+            }
+            if (!nativePreloaded) {
+                File libDir = nativeLibDir(baseDir, abi);
+                for (NativeLibSpec lib : ABI_LIBS.get(abi)) {
+                    File f = new File(libDir, lib.fileName);
+                    String key = nativeCacheKey(abi, lib.fileName);
+                    if (matchesStamp(cache.get(key), f, lib.sizeBytes, lib.sha256)) continue;
+                    if (!verifyFile(f, lib.sizeBytes, lib.sha256, cancelled)) return false;
+                    cache.put(key, new VerifiedStamp(f.length(), f.lastModified(), lib.sha256));
+                    dirty = true;
+                }
+            }
+            if (dirty) saveVerifiedCache(baseDir, cache);
+            return true;
+        }
     }
 
     /**
@@ -240,97 +310,176 @@ public final class ModelAssets {
             boolean nativePreloaded,
             AtomicBoolean cancelled,
             ProgressListener progress) throws IOException {
-        if (!baseDir.isDirectory() && !baseDir.mkdirs()) {
-            throw new IOException("Cannot create storage directory: " + baseDir);
-        }
-        if (!nativePreloaded && (abi == null || !ABI_LIBS.containsKey(abi))) {
-            throw new IOException("Unsupported device CPU architecture (ABI: " + abi + ")");
-        }
-
-        boolean needNative = !nativePreloaded && !nativeLibsVerified(baseDir, abi);
-        long totalBytes = 0L;
-        if (needNative) totalBytes += SHERPA_AAR.sizeBytes;
-        List<Artifact> missingModels = new ArrayList<>();
-        for (Artifact artifact : MODEL_ARTIFACTS) {
-            File target = new File(baseDir, artifact.fileName);
-            if (!verifyFile(target, artifact.sizeBytes, artifact.sha256)) {
-                missingModels.add(artifact);
-                totalBytes += artifact.sizeBytes;
+        synchronized (DOWNLOAD_LOCK) {
+            if (!baseDir.isDirectory() && !baseDir.mkdirs()) {
+                throw new IOException("Cannot create storage directory: " + baseDir);
             }
-        }
+            if (!nativePreloaded && (abi == null || !ABI_LIBS.containsKey(abi))) {
+                throw new IOException("Unsupported device CPU architecture (ABI: " + abi + ")");
+            }
 
-        long completedBefore = 0L;
+            Map<String, VerifiedStamp> cache = loadVerifiedCache(baseDir);
+            boolean cacheDirty = false;
 
-        if (needNative) {
-            checkCancelled(cancelled);
-            File aarTmp = new File(baseDir, SHERPA_AAR.fileName + ".tmp");
-            try {
+            boolean needNative = false;
+            if (!nativePreloaded) {
+                needNative = !nativeLibsVerifiedCached(baseDir, abi, cache, cancelled);
+            }
+
+            long totalBytes = 0L;
+            long extractedNativeBytes = 0L;
+            if (needNative) {
+                totalBytes += SHERPA_AAR.sizeBytes;
+                for (NativeLibSpec lib : ABI_LIBS.get(abi)) {
+                    extractedNativeBytes += lib.sizeBytes;
+                }
+            }
+
+            List<Artifact> missingModels = new ArrayList<>();
+            for (Artifact artifact : MODEL_ARTIFACTS) {
+                checkCancelled(cancelled);
+                File target = new File(baseDir, artifact.fileName);
+                String key = artifact.fileName;
+                if (matchesStamp(cache.get(key), target, artifact.sizeBytes, artifact.sha256)) {
+                    continue;
+                }
+                if (verifyFile(target, artifact.sizeBytes, artifact.sha256, cancelled)) {
+                    cache.put(key, new VerifiedStamp(target.length(), target.lastModified(), artifact.sha256));
+                    cacheDirty = true;
+                } else {
+                    missingModels.add(artifact);
+                    totalBytes += artifact.sizeBytes;
+                }
+            }
+
+            // Pre-flight disk space check before downloading anything.
+            if (totalBytes > 0) {
+                long requiredBytes = totalBytes + extractedNativeBytes + FREE_SPACE_HEADROOM_BYTES;
+                checkAvailableSpace(baseDir.getUsableSpace(), requiredBytes);
+            }
+
+            long completedBefore = 0L;
+
+            if (needNative) {
+                checkCancelled(cancelled);
+                File aarTmp = File.createTempFile("aar_", ".tmp", baseDir);
+                try {
+                    final long baseDone = completedBefore;
+                    final long grandTotal = totalBytes;
+                    downloadAndVerify(SHERPA_AAR, aarTmp, cancelled, written -> {
+                        if (progress != null) progress.onProgress(baseDone + written, grandTotal, "sherpa-onnx runtime");
+                    });
+                    File libDir = nativeLibDir(baseDir, abi);
+                    extractNativeLibsFromAar(aarTmp, libDir, ABI_LIBS.get(abi), cancelled);
+                    for (NativeLibSpec lib : ABI_LIBS.get(abi)) {
+                        File f = new File(libDir, lib.fileName);
+                        cache.put(nativeCacheKey(abi, lib.fileName),
+                                new VerifiedStamp(f.length(), f.lastModified(), lib.sha256));
+                    }
+                    cacheDirty = true;
+                    completedBefore += SHERPA_AAR.sizeBytes;
+                } finally {
+                    // Remove the temporary AAR once the ABI's .so has been extracted & verified.
+                    deleteQuietly(aarTmp);
+                }
+            }
+
+            for (Artifact artifact : missingModels) {
+                checkCancelled(cancelled);
+                File target = new File(baseDir, artifact.fileName);
+                File tmp = File.createTempFile("mdl_", ".tmp", baseDir);
                 final long baseDone = completedBefore;
                 final long grandTotal = totalBytes;
-                downloadAndVerify(SHERPA_AAR, aarTmp, cancelled, written -> {
-                    if (progress != null) progress.onProgress(baseDone + written, grandTotal, "sherpa-onnx runtime");
-                });
-                extractNativeLibsFromAar(aarTmp, nativeLibDir(baseDir, abi), ABI_LIBS.get(abi), cancelled);
-                completedBefore += SHERPA_AAR.sizeBytes;
-            } finally {
-                // Remove the temporary AAR once the ABI's .so has been extracted & verified.
-                deleteQuietly(aarTmp);
+                try {
+                    downloadAndVerify(artifact, tmp, cancelled, written -> {
+                        if (progress != null) progress.onProgress(baseDone + written, grandTotal, artifact.fileName);
+                    });
+                    promoteFile(tmp, target);
+                    cache.put(artifact.fileName,
+                            new VerifiedStamp(target.length(), target.lastModified(), artifact.sha256));
+                    cacheDirty = true;
+                    completedBefore += artifact.sizeBytes;
+                } finally {
+                    deleteQuietly(tmp);
+                }
             }
-        }
 
-        for (Artifact artifact : missingModels) {
-            checkCancelled(cancelled);
-            File target = new File(baseDir, artifact.fileName);
-            File tmp = new File(baseDir, artifact.fileName + ".tmp");
-            final long baseDone = completedBefore;
-            final long grandTotal = totalBytes;
-            try {
-                downloadAndVerify(artifact, tmp, cancelled, written -> {
-                    if (progress != null) progress.onProgress(baseDone + written, grandTotal, artifact.fileName);
-                });
-                promoteFile(tmp, target);
-                completedBefore += artifact.sizeBytes;
-            } finally {
-                deleteQuietly(tmp);
+            if (cacheDirty) {
+                saveVerifiedCache(baseDir, cache);
             }
-        }
 
-        if (progress != null && totalBytes > 0) {
-            progress.onProgress(totalBytes, totalBytes, "");
+            if (progress != null && totalBytes > 0) {
+                progress.onProgress(totalBytes, totalBytes, "");
+            }
         }
     }
 
     /** Returns the verified native library files in load order (dependencies first). */
     public static List<File> verifiedNativeLibs(File baseDir, String abi) throws IOException {
-        List<NativeLibSpec> specs = abi == null ? null : ABI_LIBS.get(abi);
-        if (specs == null) throw new IOException("Unsupported ABI: " + abi);
-        File libDir = nativeLibDir(baseDir, abi);
-        List<File> files = new ArrayList<>(specs.size());
-        for (NativeLibSpec spec : specs) {
-            File file = new File(libDir, spec.fileName);
-            if (!verifyFile(file, spec.sizeBytes, spec.sha256)) {
-                throw new IOException("Native library verification failed: " + spec.fileName);
-            }
-            // Mark read-only before System.load() for Android Safer Dynamic Code Loading compliance.
-            file.setReadOnly();
-            files.add(file);
-        }
-        return files;
+        return verifiedNativeLibs(baseDir, abi, null);
     }
 
-    static boolean nativeLibsVerified(File baseDir, String abi) throws IOException {
+    /**
+     * Returns the verified native library files in load order (dependencies first), using the
+     * persisted verification stamp cache when up to date and falling back to full SHA-256 verification.
+     */
+    public static List<File> verifiedNativeLibs(
+            File baseDir,
+            String abi,
+            AtomicBoolean cancelled) throws IOException {
+        synchronized (DOWNLOAD_LOCK) {
+            List<NativeLibSpec> specs = abi == null ? null : ABI_LIBS.get(abi);
+            if (specs == null) throw new IOException("Unsupported ABI: " + abi);
+            File libDir = nativeLibDir(baseDir, abi);
+            Map<String, VerifiedStamp> cache = loadVerifiedCache(baseDir);
+            boolean dirty = false;
+            List<File> files = new ArrayList<>(specs.size());
+            for (NativeLibSpec spec : specs) {
+                checkCancelled(cancelled);
+                File file = new File(libDir, spec.fileName);
+                String key = nativeCacheKey(abi, spec.fileName);
+                if (!matchesStamp(cache.get(key), file, spec.sizeBytes, spec.sha256)) {
+                    if (!verifyFile(file, spec.sizeBytes, spec.sha256, cancelled)) {
+                        throw new IOException("Native library verification failed: " + spec.fileName);
+                    }
+                    // Mark read-only before System.load() for Android Safer Dynamic Code Loading compliance.
+                    file.setReadOnly();
+                    cache.put(key, new VerifiedStamp(file.length(), file.lastModified(), spec.sha256));
+                    dirty = true;
+                } else {
+                    // Ensure read-only compliance even on cache hit.
+                    file.setReadOnly();
+                }
+                files.add(file);
+            }
+            if (dirty) saveVerifiedCache(baseDir, cache);
+            return files;
+        }
+    }
+
+    private static boolean nativeLibsVerifiedCached(
+            File baseDir,
+            String abi,
+            Map<String, VerifiedStamp> cache,
+            AtomicBoolean cancelled) throws IOException {
         List<NativeLibSpec> specs = abi == null ? null : ABI_LIBS.get(abi);
         if (specs == null) return false;
         File libDir = nativeLibDir(baseDir, abi);
         for (NativeLibSpec spec : specs) {
-            if (!verifyFile(new File(libDir, spec.fileName), spec.sizeBytes, spec.sha256)) return false;
+            checkCancelled(cancelled);
+            File file = new File(libDir, spec.fileName);
+            String key = nativeCacheKey(abi, spec.fileName);
+            if (matchesStamp(cache.get(key), file, spec.sizeBytes, spec.sha256)) continue;
+            if (!verifyFile(file, spec.sizeBytes, spec.sha256, cancelled)) return false;
+            cache.put(key, new VerifiedStamp(file.length(), file.lastModified(), spec.sha256));
         }
         return true;
     }
 
     /**
      * Extracts the pinned {@code .so} entries for one ABI from a verified AAR archive, verifying each
-     * extracted library's size and SHA-256 before atomically installing and marking read-only.
+     * extracted library's size (with a hard ceiling while streaming) and SHA-256 before atomically
+     * installing and marking read-only.
      */
     public static void extractNativeLibsFromAar(
             File aarFile,
@@ -356,7 +505,7 @@ public final class ModelAssets {
                     continue;
                 }
                 File finalFile = new File(targetDir, spec.fileName);
-                File tmpFile = new File(targetDir, spec.fileName + ".tmp");
+                File tmpFile = File.createTempFile("so_", ".tmp", targetDir);
                 // If an earlier copy was marked read-only, allow replacement.
                 if (finalFile.exists()) finalFile.setWritable(true);
                 try {
@@ -366,6 +515,10 @@ public final class ModelAssets {
                         int n;
                         while ((n = zis.read(buf)) != -1) {
                             checkCancelled(cancelled);
+                            if (spec.sizeBytes > 0 && written + n > spec.sizeBytes) {
+                                throw new IOException("Extracted entry exceeded expected size for " + spec.zipEntry
+                                        + " (limit " + spec.sizeBytes + " bytes)");
+                            }
                             out.write(buf, 0, n);
                             sha.update(buf, 0, n);
                             written += n;
@@ -390,8 +543,63 @@ public final class ModelAssets {
         }
     }
 
-    private interface BytesCallback {
+    interface BytesCallback {
         void onBytes(long written);
+    }
+
+    static void checkAvailableSpace(long usableBytes, long requiredBytes) throws IOException {
+        if (requiredBytes <= 0) return;
+        if (usableBytes < requiredBytes) {
+            long needMb = (requiredBytes + (1024L * 1024L - 1)) / (1024L * 1024L);
+            long freeMb = Math.max(0L, usableBytes) / (1024L * 1024L);
+            throw new IOException("Not enough storage space (need ~" + needMb + " MB, " + freeMb + " MB free)");
+        }
+    }
+
+    static void validateContentLength(String fileName, long expectedSize, long contentLength) throws IOException {
+        if (expectedSize > 0 && contentLength >= 0 && contentLength != expectedSize) {
+            throw new IOException("Unexpected Content-Length for " + fileName
+                    + " (expected " + expectedSize + ", got " + contentLength + ")");
+        }
+    }
+
+    /**
+     * Streams {@code in} into {@code destTmp}, computing SHA-256 incrementally and aborting immediately if
+     * received bytes exceed {@code maxBytes} or cancellation is signalled.
+     */
+    static String copyBoundedAndHash(
+            InputStream in,
+            File destTmp,
+            long maxBytes,
+            String label,
+            AtomicBoolean cancelled,
+            BytesCallback callback) throws IOException {
+        MessageDigest sha = sha256Digest();
+        byte[] buf = new byte[IO_BUFFER_BYTES];
+        long written = 0L;
+        long lastReport = 0L;
+        try (FileOutputStream out = new FileOutputStream(destTmp)) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                checkCancelled(cancelled);
+                if (maxBytes > 0 && written + n > maxBytes) {
+                    throw new IOException("Download exceeded expected size for " + label
+                            + " (limit " + maxBytes + " bytes)");
+                }
+                out.write(buf, 0, n);
+                sha.update(buf, 0, n);
+                written += n;
+                if (callback != null && (written - lastReport >= 262_144L || written == maxBytes)) {
+                    lastReport = written;
+                    callback.onBytes(written);
+                }
+            }
+        }
+        if (maxBytes > 0 && written != maxBytes) {
+            throw new IOException("Unexpected size for " + label
+                    + " (expected " + maxBytes + ", got " + written + ")");
+        }
+        return toHex(sha.digest());
     }
 
     private static void downloadAndVerify(
@@ -405,35 +613,14 @@ public final class ModelAssets {
             if (status != HttpURLConnection.HTTP_OK) {
                 throw new IOException("HTTP " + status + " downloading " + artifact.fileName);
             }
-            MessageDigest sha = sha256Digest();
-            byte[] buf = new byte[IO_BUFFER_BYTES];
-            long written = 0L;
-            long lastReport = 0L;
-            try (InputStream in = new BufferedInputStream(conn.getInputStream());
-                 FileOutputStream out = new FileOutputStream(destTmp)) {
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (cancelled != null && cancelled.get()) {
-                        conn.disconnect();
-                        throw new CancelledException();
-                    }
-                    out.write(buf, 0, n);
-                    sha.update(buf, 0, n);
-                    written += n;
-                    if (callback != null && (written - lastReport >= 262_144L || written == artifact.sizeBytes)) {
-                        lastReport = written;
-                        callback.onBytes(written);
-                    }
-                }
+            validateContentLength(artifact.fileName, artifact.sizeBytes, conn.getContentLengthLong());
+            String actualHash;
+            try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+                actualHash = copyBoundedAndHash(in, destTmp, artifact.sizeBytes, artifact.fileName, cancelled, callback);
             }
-            String actualHash = toHex(sha.digest());
             if (!artifact.sha256.equals(actualHash)) {
                 throw new IOException("SHA-256 mismatch for " + artifact.fileName
                         + " (expected " + artifact.sha256 + ", got " + actualHash + ")");
-            }
-            if (artifact.sizeBytes > 0 && written != artifact.sizeBytes) {
-                throw new IOException("Unexpected size for " + artifact.fileName
-                        + " (expected " + artifact.sizeBytes + ", got " + written + ")");
             }
         } finally {
             conn.disconnect();
@@ -472,18 +659,32 @@ public final class ModelAssets {
     }
 
     public static boolean verifyFile(File file, long expectedSize, String expectedSha256) throws IOException {
+        return verifyFile(file, expectedSize, expectedSha256, null);
+    }
+
+    public static boolean verifyFile(
+            File file,
+            long expectedSize,
+            String expectedSha256,
+            AtomicBoolean cancelled) throws IOException {
+        checkCancelled(cancelled);
         if (file == null || !file.isFile()) return false;
         if (expectedSize > 0 && file.length() != expectedSize) return false;
-        String actual = sha256Of(file);
+        String actual = sha256Of(file, cancelled);
         return expectedSha256.equalsIgnoreCase(actual);
     }
 
     public static String sha256Of(File file) throws IOException {
+        return sha256Of(file, null);
+    }
+
+    public static String sha256Of(File file, AtomicBoolean cancelled) throws IOException {
         MessageDigest sha = sha256Digest();
         byte[] buf = new byte[IO_BUFFER_BYTES];
         try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
             int n;
             while ((n = in.read(buf)) != -1) {
+                checkCancelled(cancelled);
                 sha.update(buf, 0, n);
             }
         }
@@ -494,6 +695,73 @@ public final class ModelAssets {
         MessageDigest sha = sha256Digest();
         sha.update(bytes);
         return toHex(sha.digest());
+    }
+
+    // --- persisted verification stamp cache (size + lastModified + sha256)
+
+    static String nativeCacheKey(String abi, String fileName) {
+        return "jni/" + abi + "/" + fileName;
+    }
+
+    static boolean matchesStamp(VerifiedStamp stamp, File file, long expectedSize, String expectedSha256) {
+        if (stamp == null || file == null || !file.isFile()) return false;
+        long actualSize = file.length();
+        long actualMtime = file.lastModified();
+        return actualSize == expectedSize
+                && stamp.size == expectedSize
+                && actualMtime > 0
+                && stamp.lastModified == actualMtime
+                && expectedSha256.equalsIgnoreCase(stamp.sha256);
+    }
+
+    static Map<String, VerifiedStamp> loadVerifiedCache(File baseDir) {
+        Map<String, VerifiedStamp> map = new LinkedHashMap<>();
+        if (baseDir == null) return map;
+        File cacheFile = new File(baseDir, VERIFIED_CACHE_FILE);
+        if (!cacheFile.isFile()) return map;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream(cacheFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] parts = line.split("\t");
+                if (parts.length != 4) continue;
+                long size = Long.parseLong(parts[1]);
+                long mtime = Long.parseLong(parts[2]);
+                map.put(parts[0], new VerifiedStamp(size, mtime, parts[3]));
+            }
+        } catch (Throwable ignored) {
+            // Corrupt or unreadable stamp cache simply triggers re-verification.
+            map.clear();
+        }
+        return map;
+    }
+
+    static void saveVerifiedCache(File baseDir, Map<String, VerifiedStamp> cache) {
+        if (baseDir == null || !baseDir.isDirectory()) return;
+        File target = new File(baseDir, VERIFIED_CACHE_FILE);
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("vc_", ".tmp", baseDir);
+            try (BufferedWriter writer = new BufferedWriter(
+                    new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8))) {
+                for (Map.Entry<String, VerifiedStamp> e : cache.entrySet()) {
+                    VerifiedStamp s = e.getValue();
+                    writer.write(e.getKey());
+                    writer.write('\t');
+                    writer.write(Long.toString(s.size));
+                    writer.write('\t');
+                    writer.write(Long.toString(s.lastModified));
+                    writer.write('\t');
+                    writer.write(s.sha256);
+                    writer.write('\n');
+                }
+            }
+            promoteFile(tmp, target);
+        } catch (Throwable ignored) {
+            // Cache persistence is a best-effort optimization; next start falls back to full verification.
+        } finally {
+            deleteQuietly(tmp);
+        }
     }
 
     private static MessageDigest sha256Digest() {
@@ -528,7 +796,9 @@ public final class ModelAssets {
     }
 
     private static void checkCancelled(AtomicBoolean cancelled) throws CancelledException {
-        if (cancelled != null && cancelled.get()) throw new CancelledException();
+        if (cancelled != null && (cancelled.get() || Thread.currentThread().isInterrupted())) {
+            throw new CancelledException();
+        }
     }
 
     private static void deleteQuietly(File file) {

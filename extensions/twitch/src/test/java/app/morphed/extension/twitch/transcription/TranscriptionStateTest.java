@@ -8,6 +8,7 @@ import static org.junit.Assert.fail;
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -15,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
@@ -49,6 +52,128 @@ public class TranscriptionStateTest {
         assertEquals("Native library load failed", err.status);
         assertEquals("dlopen failed", err.detail);
         assertTrue(err.error);
+
+        TranscriptionState idle = TranscriptionState.idle();
+        assertEquals(TranscriptionState.Phase.IDLE, idle.phase);
+        assertEquals("Standby", idle.status);
+        assertFalse(idle.error);
+    }
+
+    @Test
+    public void diskSpaceAndContentLengthChecksRejectBadInputs() throws Exception {
+        ModelAssets.checkAvailableSpace(500L * 1024 * 1024, 250L * 1024 * 1024);
+        try {
+            ModelAssets.checkAvailableSpace(100L * 1024 * 1024, 250L * 1024 * 1024);
+            fail("Expected IOException for insufficient storage space");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("storage space"));
+            assertEquals("Not enough storage", LiveTranscription.errorSummary(expected));
+        }
+
+        ModelAssets.validateContentLength("model.onnx", 1024L, 1024L);
+        ModelAssets.validateContentLength("model.onnx", 1024L, -1L);
+        try {
+            ModelAssets.validateContentLength("model.onnx", 1024L, 2048L);
+            fail("Expected IOException on Content-Length mismatch");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Content-Length"));
+        }
+    }
+
+    @Test
+    public void copyBoundedAndHashEnforcesSizeLimitAndCancellation() throws Exception {
+        File tmpDir = Files.createTempDirectory("live-transcribe-bound").toFile();
+        try {
+            byte[] payload = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+            File exactDest = new File(tmpDir, "exact.tmp");
+            String hash = ModelAssets.copyBoundedAndHash(
+                    new ByteArrayInputStream(payload), exactDest, payload.length, "test.bin",
+                    new AtomicBoolean(false), null);
+            assertEquals(ModelAssets.sha256Of(payload), hash);
+            assertEquals(payload.length, exactDest.length());
+
+            // Oversized stream must abort before writing excess bytes.
+            byte[] oversized = new byte[128];
+            File overDest = new File(tmpDir, "over.tmp");
+            try {
+                ModelAssets.copyBoundedAndHash(
+                        new ByteArrayInputStream(oversized), overDest, 64L, "test.bin",
+                        new AtomicBoolean(false), null);
+                fail("Expected IOException when stream exceeds expected size");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("exceeded expected size"));
+                assertTrue("must not write beyond cap", overDest.length() <= 64L);
+            }
+
+            // Truncated stream must also fail.
+            File shortDest = new File(tmpDir, "short.tmp");
+            try {
+                ModelAssets.copyBoundedAndHash(
+                        new ByteArrayInputStream(new byte[10]), shortDest, 64L, "test.bin",
+                        new AtomicBoolean(false), null);
+                fail("Expected IOException on truncated stream");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("Unexpected size"));
+            }
+
+            // Pre-cancelled signal must throw CancelledException.
+            File cancelDest = new File(tmpDir, "cancel.tmp");
+            try {
+                ModelAssets.copyBoundedAndHash(
+                        new ByteArrayInputStream(payload), cancelDest, payload.length, "test.bin",
+                        new AtomicBoolean(true), null);
+                fail("Expected CancelledException");
+            } catch (ModelAssets.CancelledException expected) {
+                // expected
+            }
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test
+    public void verifiedStampCachePersistsAndInvalidatesOnChange() throws Exception {
+        File tmpDir = Files.createTempDirectory("live-transcribe-cache").toFile();
+        try {
+            byte[] data = "cached-model-content".getBytes(StandardCharsets.UTF_8);
+            String sha = ModelAssets.sha256Of(data);
+            File f = new File(tmpDir, "tokens.txt");
+            Files.write(f.toPath(), data);
+
+            // verifyFile must respect cancellation
+            try {
+                ModelAssets.verifyFile(f, data.length, sha, new AtomicBoolean(true));
+                fail("Expected CancelledException from verifyFile");
+            } catch (ModelAssets.CancelledException expected) {
+                // expected
+            }
+
+            Map<String, ModelAssets.VerifiedStamp> cache = new LinkedHashMap<>();
+            cache.put("tokens.txt", new ModelAssets.VerifiedStamp(f.length(), f.lastModified(), sha));
+            ModelAssets.saveVerifiedCache(tmpDir, cache);
+
+            Map<String, ModelAssets.VerifiedStamp> loaded = ModelAssets.loadVerifiedCache(tmpDir);
+            assertTrue(ModelAssets.matchesStamp(loaded.get("tokens.txt"), f, data.length, sha));
+            assertFalse("wrong sha must invalidate stamp",
+                    ModelAssets.matchesStamp(loaded.get("tokens.txt"), f, data.length, "0000"));
+            assertFalse("wrong size must invalidate stamp",
+                    ModelAssets.matchesStamp(loaded.get("tokens.txt"), f, data.length + 1, sha));
+            assertTrue(f.setLastModified(f.lastModified() + 5000L));
+            assertFalse("mtime change must invalidate stamp",
+                    ModelAssets.matchesStamp(loaded.get("tokens.txt"), f, data.length, sha));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test
+    public void decodeSegmentFailureThresholdAllowsTransientErrors() {
+        RuntimeException transientErr = new RuntimeException("bad frame");
+        assertFalse(LiveTranscription.shouldAbortDecode(transientErr, 1));
+        assertFalse(LiveTranscription.shouldAbortDecode(transientErr, LiveTranscription.MAX_CONSECUTIVE_DECODE_FAILURES - 1));
+        assertTrue(LiveTranscription.shouldAbortDecode(transientErr, LiveTranscription.MAX_CONSECUTIVE_DECODE_FAILURES));
+        assertTrue(LiveTranscription.shouldAbortDecode(new OutOfMemoryError("oom"), 1));
+        assertTrue(LiveTranscription.shouldAbortDecode(new UnsatisfiedLinkError("jni"), 1));
     }
 
     @Test
