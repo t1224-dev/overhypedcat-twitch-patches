@@ -74,6 +74,15 @@ public final class DanmakuOverlay {
             }
         };
         view.post(tick);
+        PatchSettings.Listener settings = (key, on) -> {
+            if (!PatchSettings.DANMAKU_CHAT.equals(key)) return;
+            App.onMain(() -> {
+                DanmakuChat.sync();
+                if (!on) view.clearAll();
+                followSafely();
+            });
+        };
+        PatchSettings.addListener(settings);
         view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
@@ -81,6 +90,7 @@ public final class DanmakuOverlay {
 
             @Override
             public void onViewDetachedFromWindow(View v) {
+                PatchSettings.removeListener(settings);
                 DanmakuChat.removeListener(view);
                 decor.getViewTreeObserver().removeOnPreDrawListener(follow);
             }

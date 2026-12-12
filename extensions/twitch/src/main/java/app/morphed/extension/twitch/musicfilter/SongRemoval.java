@@ -16,11 +16,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.Messages;
 import app.morphed.extension.twitch.net.DirectWeb;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.patches.Watching;
 import app.morphed.extension.twitch.settings.PatchSettings;
+import app.morphed.extension.twitch.transcription.LiveTranscription;
 
 /**
  * Song removal: takes the songs a streamer plays out of the stream's sound, the way Mor Assistant does.
@@ -240,6 +242,11 @@ public final class SongRemoval {
      */
     public static ByteBuffer render(Object renderer, ByteBuffer buffer, int size, long presentationUs) {
         if (renderer == null || buffer == null || size <= 0 || reflectionFailed) return buffer;
+        if (!Included.songRemoval()) {
+            // Only Live transcription is patched in: tap raw PCM without introducing any Song removal delay.
+            tapTranscriptionOnly(renderer, buffer, size);
+            return buffer;
+        }
         Renderer state = null;
         try {
             state = state(renderer);
@@ -250,9 +257,15 @@ public final class SongRemoval {
                     DebugLog.log("Ear condom: the sound's format couldn't be told (" + e + ")");
                 }
             }
-            if (state == null || !state.usable) return buffer;
+            if (state == null || !state.usable) {
+                if (state != null) tapTranscriptionRaw(renderer, state, buffer, size);
+                return buffer;
+            }
             synchronized (state) {
-                if (state.failed) return delayed(state, buffer, size, volume(renderer));
+                if (state.failed) {
+                    tapTranscriptionRaw(renderer, state, buffer, size);
+                    return delayed(state, buffer, size, volume(renderer));
+                }
                 return process(renderer, state, buffer, size);
             }
         } catch (Throwable t) {
@@ -282,7 +295,7 @@ public final class SongRemoval {
 
     /** Injected right after render(): the time the (delayed) sound plays at, so the picture stays in step. */
     public static long presentation(Object renderer, ByteBuffer buffer, int size, long presentationUs) {
-        if (renderer == null || reflectionFailed) return presentationUs;
+        if (!Included.songRemoval() || renderer == null || reflectionFailed) return presentationUs;
         Renderer state;
         synchronized (RENDERERS) {
             state = RENDERERS.get(renderer);
@@ -474,6 +487,11 @@ public final class SongRemoval {
             state.left[f] = l;
             state.right[f] = r;
         }
+        // Feed Live transcription with post-filter float PCM (clean of removed BGM when Song removal is on).
+        if (Included.liveTranscription() && PatchSettings.liveTranscription()
+                && audible && thisStream && Watching.active() && !PatchSettings.watchingVideo()) {
+            LiveTranscription.onAudio(state.left, state.right, frames, state.rate);
+        }
         state.limit(state.left, state.right, frames, volume(renderer), audible && thisStream); // (last: what's heard)
         for (int f = 0; f < frames; f++) {
             float l = state.left[f], r = state.right[f];
@@ -492,6 +510,42 @@ public final class SongRemoval {
 
     private static short toShort(float value) {
         return (short) Math.max(-32768, Math.min(32767, Math.round(value * 32768f)));
+    }
+
+    /** Taps raw 16-bit PCM for Live transcription when Song removal is not patched in (zero latency). */
+    private static void tapTranscriptionOnly(Object renderer, ByteBuffer buffer, int size) {
+        if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) return;
+        try {
+            Renderer state = stateForTap(renderer);
+            if (state != null) tapTranscriptionRaw(renderer, state, buffer, size);
+        } catch (Throwable t) {
+            Log.e(App.TAG, "Live transcription audio tap failed", t);
+        }
+    }
+
+    private static void tapTranscriptionRaw(Object renderer, Renderer state, ByteBuffer buffer, int size) {
+        if (!Included.liveTranscription() || !PatchSettings.liveTranscription() || PatchSettings.watchingVideo()) return;
+        if (state.rate <= 0 || state.channels <= 0) return;
+        boolean audible = volume(renderer) > 0.001f;
+        boolean thisStream = playsStream(state, streamKey, heardFrames(audible, size, state.channels),
+                android.os.SystemClock.uptimeMillis());
+        if (audible && thisStream && Watching.active()) {
+            LiveTranscription.onRawPcm(buffer, size, state.channels, state.rate);
+        }
+    }
+
+    private static Renderer stateForTap(Object renderer) throws ReflectiveOperationException {
+        synchronized (RENDERERS) {
+            Renderer state = RENDERERS.get(renderer);
+            if (state != null) return state;
+            MediaFormat format = format(renderer);
+            if (format == null) return null;
+            state = new Renderer(format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                    format.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+            state.stream = streamKey;
+            RENDERERS.put(renderer, state);
+            return state;
+        }
     }
 
     private static MediaFormat format(Object renderer) throws ReflectiveOperationException {

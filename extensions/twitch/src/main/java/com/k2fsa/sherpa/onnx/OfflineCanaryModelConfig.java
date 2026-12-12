@@ -1,0 +1,9 @@
+package com.k2fsa.sherpa.onnx;
+
+public final class OfflineCanaryModelConfig {
+    public String encoder = "";
+    public String decoder = "";
+    public String srcLang = "en";
+    public String tgtLang = "en";
+    public boolean usePnc = true;
+}

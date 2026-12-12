@@ -14,6 +14,7 @@ import app.morphed.extension.twitch.App;
 import app.morphed.extension.twitch.danmaku.DanmakuOverlay;
 import app.morphed.extension.twitch.patches.DebugLog;
 import app.morphed.extension.twitch.settings.PlayerOptionsSection;
+import app.morphed.extension.twitch.transcription.SubtitleOverlay;
 
 /**
  * Follows the app's screens: which one is in front (for the patches' dialogs), the live log window on each, and
@@ -152,6 +153,7 @@ public final class Screens implements Application.ActivityLifecycleCallbacks {
                     if (main) {
                         PlayerOverlay.scan(activity, root);
                         DanmakuOverlay.scan(activity, root);
+                        SubtitleOverlay.scan(activity, root);
                     }
                 } catch (Throwable t) {
                     PlayerOptionsSection.failed(t);

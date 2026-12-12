@@ -29,25 +29,18 @@ object AudioFlushFingerprint : Fingerprint(
     parameters = listOf(),
 )
 
-@Suppress("unused")
-val songRemovalPatch = bytecodePatch(
-    name = "Song removal",
-    description = "Takes the songs a streamer plays out of the stream's sound (Shazam names the song, its clean " +
-        "copy comes from YouTube, and it is subtracted live), and adds the Ear condom, a limit on how loud the " +
-        "stream's sound gets. Both are switched in the video player's Options.",
-    default = true
-) {
-    compatibleWith(COMPATIBILITY_TWITCH)
-
-    dependsOn(playerHttpHookPatch, patchSettingsPatch)
+/**
+ * Shared hook on the IVS audio renderer (`render` and `flush`), used by both
+ * Song removal and Live transcription so either patch can be applied with or without the other.
+ */
+val audioRendererHookPatch = bytecodePatch {
     extendWith("extensions/twitch.mpe")
 
     execute {
-        markIncluded("songRemoval")
-
-        // The sound passes through the filter right before it's written: the buffer written is the filter's
-        // (the decoder's own is read-only), and the time it plays at moves by the filter's fixed delay, so the
-        // picture stays in step.
+        // The sound passes through the hook right before it's written: when Song removal is included
+        // the buffer written is the filter's (the decoder's own is read-only), and the time it plays at
+        // moves by the filter's fixed delay, so the picture stays in step. When only Live transcription
+        // is included, the original buffer and presentation time are returned unchanged.
         // What the extension reads of the renderer: checked here, so a changed app fails while patching, not later.
         val renderer = AudioRenderFingerprint.classDef
         check(renderer.fields.any { it.name == "format" && it.type == "Landroid/media/MediaFormat;" }) {
@@ -75,5 +68,23 @@ val songRemovalPatch = bytecodePatch(
             val thisRegister = implementation!!.registerCount - 1
             addInstruction(0, "invoke-static/range { v$thisRegister .. v$thisRegister }, $SONG_REMOVAL->flush(Ljava/lang/Object;)V")
         }
+    }
+}
+
+@Suppress("unused")
+val songRemovalPatch = bytecodePatch(
+    name = "Song removal",
+    description = "Takes the songs a streamer plays out of the stream's sound (Shazam names the song, its clean " +
+        "copy comes from YouTube, and it is subtracted live), and adds the Ear condom, a limit on how loud the " +
+        "stream's sound gets. Both are switched in the video player's Options.",
+    default = true
+) {
+    compatibleWith(COMPATIBILITY_TWITCH)
+
+    dependsOn(audioRendererHookPatch, playerHttpHookPatch, patchSettingsPatch)
+    extendWith("extensions/twitch.mpe")
+
+    execute {
+        markIncluded("songRemoval")
     }
 }

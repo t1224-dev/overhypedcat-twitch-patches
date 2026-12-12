@@ -27,4 +27,8 @@ public final class Included {
     public static boolean danmakuChat() {
         return false;
     }
+
+    public static boolean liveTranscription() {
+        return false;
+    }
 }
