@@ -1,5 +1,7 @@
 package app.morphed.extension.twitch.ui;
 
+import java.util.Objects;
+
 import app.morphed.extension.twitch.transcription.TranscriptionState;
 
 /**
@@ -15,18 +17,20 @@ public final class ToggleButtonState {
         ERROR
     }
 
-    public static final String LABEL_DANMAKU = "\u5f3e";       // 弾
-    public static final String LABEL_TRANSCRIPTION = "\u5b57"; // 字
+    public enum Icon {
+        DANMAKU,
+        TRANSCRIPTION
+    }
 
     public final Visual visual;
-    public final String label;
+    public final Icon icon;
     /** 0..100 while {@link Visual#DOWNLOADING}, otherwise -1. */
     public final int progress;
     public final String contentDescription;
 
-    public ToggleButtonState(Visual visual, String label, int progress, String contentDescription) {
+    public ToggleButtonState(Visual visual, Icon icon, int progress, String contentDescription) {
         this.visual = visual;
-        this.label = label;
+        this.icon = icon;
         this.progress = progress;
         this.contentDescription = contentDescription;
     }
@@ -35,7 +39,7 @@ public final class ToggleButtonState {
     public static ToggleButtonState danmaku(boolean on) {
         return new ToggleButtonState(
                 on ? Visual.ON : Visual.OFF,
-                LABEL_DANMAKU,
+                Icon.DANMAKU,
                 -1,
                 on ? "Danmaku chat: ON" : "Danmaku chat: OFF"
         );
@@ -46,7 +50,7 @@ public final class ToggleButtonState {
         if (!on) {
             return new ToggleButtonState(
                     Visual.OFF,
-                    LABEL_TRANSCRIPTION,
+                    Icon.TRANSCRIPTION,
                     -1,
                     "Live transcription: OFF"
             );
@@ -56,7 +60,7 @@ public final class ToggleButtonState {
                 int pct = Math.max(0, Math.min(100, state.percent));
                 return new ToggleButtonState(
                         Visual.DOWNLOADING,
-                        pct + "%",
+                        Icon.TRANSCRIPTION,
                         pct,
                         "Live transcription: Downloading " + pct + "%"
                 );
@@ -64,7 +68,7 @@ public final class ToggleButtonState {
             if (state.phase == TranscriptionState.Phase.LOADING) {
                 return new ToggleButtonState(
                         Visual.LOADING,
-                        LABEL_TRANSCRIPTION,
+                        Icon.TRANSCRIPTION,
                         -1,
                         "Live transcription: Loading model"
                 );
@@ -75,7 +79,7 @@ public final class ToggleButtonState {
                         : "Live transcription: Error";
                 return new ToggleButtonState(
                         Visual.ERROR,
-                        LABEL_TRANSCRIPTION,
+                        Icon.TRANSCRIPTION,
                         -1,
                         msg
                 );
@@ -83,7 +87,7 @@ public final class ToggleButtonState {
         }
         return new ToggleButtonState(
                 Visual.ON,
-                LABEL_TRANSCRIPTION,
+                Icon.TRANSCRIPTION,
                 -1,
                 "Live transcription: ON"
         );
@@ -95,22 +99,22 @@ public final class ToggleButtonState {
         if (!(o instanceof ToggleButtonState)) return false;
         ToggleButtonState other = (ToggleButtonState) o;
         return visual == other.visual
+                && icon == other.icon
                 && progress == other.progress
-                && label.equals(other.label)
-                && contentDescription.equals(other.contentDescription);
+                && Objects.equals(contentDescription, other.contentDescription);
     }
 
     @Override
     public int hashCode() {
-        int h = visual.hashCode();
-        h = 31 * h + label.hashCode();
+        int h = visual != null ? visual.hashCode() : 0;
+        h = 31 * h + (icon != null ? icon.hashCode() : 0);
         h = 31 * h + progress;
-        h = 31 * h + contentDescription.hashCode();
+        h = 31 * h + (contentDescription != null ? contentDescription.hashCode() : 0);
         return h;
     }
 
     @Override
     public String toString() {
-        return visual + "(" + label + (progress >= 0 ? ", " + progress + "%" : "") + ")";
+        return visual + "(" + icon + (progress >= 0 ? ", " + progress + "%" : "") + ")";
     }
 }

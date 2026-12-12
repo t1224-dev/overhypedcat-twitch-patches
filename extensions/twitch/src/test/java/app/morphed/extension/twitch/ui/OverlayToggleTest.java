@@ -163,13 +163,13 @@ public class OverlayToggleTest {
     public void danmakuToggleStateReflectsOnOff() {
         ToggleButtonState on = ToggleButtonState.danmaku(true);
         assertEquals(ToggleButtonState.Visual.ON, on.visual);
-        assertEquals(ToggleButtonState.LABEL_DANMAKU, on.label);
+        assertEquals(ToggleButtonState.Icon.DANMAKU, on.icon);
         assertEquals(-1, on.progress);
         assertTrue(on.contentDescription.contains("ON"));
 
         ToggleButtonState off = ToggleButtonState.danmaku(false);
         assertEquals(ToggleButtonState.Visual.OFF, off.visual);
-        assertEquals(ToggleButtonState.LABEL_DANMAKU, off.label);
+        assertEquals(ToggleButtonState.Icon.DANMAKU, off.icon);
         assertTrue(off.contentDescription.contains("OFF"));
     }
 
@@ -177,35 +177,54 @@ public class OverlayToggleTest {
     public void transcriptionToggleStateReflectsAllPhases() {
         ToggleButtonState off = ToggleButtonState.transcription(false, TranscriptionState.notDownloaded());
         assertEquals(ToggleButtonState.Visual.OFF, off.visual);
-        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, off.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, off.icon);
 
         ToggleButtonState dl = ToggleButtonState.transcription(
                 true, TranscriptionState.downloading(42, 100, "encoder.int8.onnx"));
         assertEquals(ToggleButtonState.Visual.DOWNLOADING, dl.visual);
-        assertEquals("42%", dl.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, dl.icon);
         assertEquals(42, dl.progress);
         assertTrue(dl.contentDescription.contains("42%"));
 
         ToggleButtonState loading = ToggleButtonState.transcription(true, TranscriptionState.loading());
         assertEquals(ToggleButtonState.Visual.LOADING, loading.visual);
-        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, loading.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, loading.icon);
 
         ToggleButtonState listening = ToggleButtonState.transcription(true, TranscriptionState.listening());
         assertEquals(ToggleButtonState.Visual.ON, listening.visual);
-        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, listening.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, listening.icon);
 
         ToggleButtonState transcribing = ToggleButtonState.transcription(true, TranscriptionState.transcribing());
         assertEquals(ToggleButtonState.Visual.ON, transcribing.visual);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, transcribing.icon);
 
         ToggleButtonState idle = ToggleButtonState.transcription(true, TranscriptionState.idle());
         assertEquals(ToggleButtonState.Visual.ON, idle.visual);
-        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, idle.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, idle.icon);
 
         ToggleButtonState err = ToggleButtonState.transcription(
                 true, TranscriptionState.error("Download failed", "timeout"));
         assertEquals(ToggleButtonState.Visual.ERROR, err.visual);
-        assertEquals(ToggleButtonState.LABEL_TRANSCRIPTION, err.label);
+        assertEquals(ToggleButtonState.Icon.TRANSCRIPTION, err.icon);
         assertTrue(err.contentDescription.contains("Download failed"));
+    }
+
+    @Test
+    public void toggleButtonStateEqualityAndToStringDistinguishIconAndProgress() {
+        ToggleButtonState d1 = ToggleButtonState.danmaku(true);
+        ToggleButtonState d2 = ToggleButtonState.danmaku(true);
+        ToggleButtonState t1 = ToggleButtonState.transcription(true, TranscriptionState.idle());
+        ToggleButtonState dl42 = ToggleButtonState.transcription(
+                true, TranscriptionState.downloading(42, 100, "m"));
+        ToggleButtonState dl50 = ToggleButtonState.transcription(
+                true, TranscriptionState.downloading(50, 100, "m"));
+
+        assertEquals(d1, d2);
+        assertEquals(d1.hashCode(), d2.hashCode());
+        assertFalse(d1.equals(t1));
+        assertFalse(dl42.equals(dl50));
+        assertTrue(d1.toString().contains("DANMAKU"));
+        assertTrue(dl42.toString().contains("42%"));
     }
 
     @Test
