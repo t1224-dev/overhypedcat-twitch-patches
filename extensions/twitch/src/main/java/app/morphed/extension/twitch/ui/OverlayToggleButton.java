@@ -5,19 +5,27 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Build;
 import android.view.View;
 
 /**
- * Semi-transparent circular quick-toggle button rendered inside Twitch's player controls
- * (for Danmaku chat and Live transcription, drawn as vector icons on a 24-unit grid).
+ * Icon-only quick-toggle button rendered inside Twitch's player controls
+ * (for Danmaku chat and Live transcription, drawn as vector icons on a 24-unit grid with a
+ * subtle dark drop shadow and no background circle, matching Twitch's own player glyphs).
  *
- * <p>Clearly distinguishes ON (Twitch purple fill, bright border, crisp white icon), OFF
- * (dark translucent fill, muted border &amp; icon), DOWNLOADING (circular progress arc + %),
- * LOADING (purple ring over dark purple fill), and ERROR (crimson tint + red border).
+ * <p>Distinguishes ON (crisp white icon), OFF (translucent gray icon), DOWNLOADING (progress arc
+ * and percentage only, without a background ring), LOADING (light Twitch purple icon), and ERROR
+ * (error red icon).
  */
 final class OverlayToggleButton extends View {
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final int COLOR_ON = 0xFFFFFFFF;
+    private static final int COLOR_OFF = 0x99A8A8A8;
+    private static final int COLOR_LOADING = 0xFFA970FF;
+    private static final int COLOR_PROGRESS = 0xFFA970FF;
+    private static final int COLOR_ERROR = 0xFFFF6B6B;
+    private static final int SHADOW_COLOR = 0x8C000000;
+    private static final int SHADOW_COLOR_MUTED = 0x59000000;
+
     private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pressed = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -26,6 +34,9 @@ final class OverlayToggleButton extends View {
     private final RectF iconRect = new RectF();
     private final Path iconPath = new Path();
     private final float density;
+    private final float shadowRadius;
+    private final float shadowDy;
+    private int iconShadowColor;
     private ToggleButtonState state;
 
     OverlayToggleButton(Context context, ToggleButtonState initial) {
@@ -34,21 +45,32 @@ final class OverlayToggleButton extends View {
         // and will not be mistaken for an app resource id (0x7f......).
         setId(View.generateViewId());
         this.density = context.getResources().getDisplayMetrics().density;
+        this.shadowRadius = 2.0f * density;
+        this.shadowDy = 0.75f * density;
         this.state = initial;
 
-        fill.setStyle(Paint.Style.FILL);
-        ring.setStyle(Paint.Style.STROKE);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            // Paint.setShadowLayer on paths/arcs requires software rendering before API 28.
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+
         arc.setStyle(Paint.Style.STROKE);
         arc.setStrokeCap(Paint.Cap.ROUND);
+        arc.setColor(COLOR_PROGRESS);
+        arc.setShadowLayer(shadowRadius, 0f, shadowDy, SHADOW_COLOR);
+
         pressed.setStyle(Paint.Style.FILL);
-        pressed.setColor(0x33FFFFFF);
+        pressed.setColor(0x26FFFFFF);
 
         icon.setStyle(Paint.Style.STROKE);
         icon.setStrokeCap(Paint.Cap.ROUND);
         icon.setStrokeJoin(Paint.Join.ROUND);
+        iconShadowColor = SHADOW_COLOR;
+        icon.setShadowLayer(shadowRadius, 0f, shadowDy, iconShadowColor);
 
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(TwitchFonts.semiBold(context));
+        text.setShadowLayer(shadowRadius, 0f, shadowDy, SHADOW_COLOR);
 
         setClickable(true);
         setFocusable(false);
@@ -76,81 +98,70 @@ final class OverlayToggleButton extends View {
         float cx = w / 2f;
         float cy = h / 2f;
         float outerRadius = Math.min(w, h) / 2f;
-        float strokeWidth;
-        int fgColor;
 
+        if (isPressed()) {
+            canvas.drawCircle(cx, cy, outerRadius, pressed);
+        }
+
+        if (state.visual == ToggleButtonState.Visual.DOWNLOADING) {
+            float strokeWidth = 2.2f * density;
+            float shadowPad = 3.0f * density;
+            float arcRadius = Math.max(1f, outerRadius - strokeWidth / 2f - shadowPad);
+            if (state.progress > 0) {
+                arc.setStrokeWidth(strokeWidth);
+                arcRect.set(cx - arcRadius, cy - arcRadius, cx + arcRadius, cy + arcRadius);
+                float sweep = Math.min(360f, Math.max(12f, state.progress * 3.6f));
+                canvas.drawArc(arcRect, -90f, sweep, false, arc);
+            }
+            if (state.progress >= 0) {
+                String pctText = state.progress + "%";
+                float sizePx;
+                if (pctText.length() >= 4) {
+                    sizePx = arcRadius * 0.54f;
+                } else if (pctText.length() == 3) {
+                    sizePx = arcRadius * 0.62f;
+                } else {
+                    sizePx = arcRadius * 0.72f;
+                }
+                text.setColor(COLOR_ON);
+                text.setTextSize(sizePx);
+                Paint.FontMetrics fm = text.getFontMetrics();
+                float baseline = cy - (fm.ascent + fm.descent) / 2f;
+                canvas.drawText(pctText, cx, baseline, text);
+                return;
+            }
+        }
+
+        int fgColor;
+        int nextShadowColor = SHADOW_COLOR;
         switch (state.visual) {
             case ON:
-                fill.setColor(0xD99147FF); // translucent Twitch purple
-                ring.setColor(0xD9FFFFFF);
-                strokeWidth = 1.5f * density;
-                fgColor = 0xFFFFFFFF;
-                break;
-            case DOWNLOADING:
-                fill.setColor(0xB8000000);
-                ring.setColor(0x4DFFFFFF);
-                strokeWidth = 2.2f * density;
-                arc.setColor(0xFFA970FF);
-                arc.setStrokeWidth(strokeWidth);
-                fgColor = 0xFFFFFFFF;
+                fgColor = COLOR_ON;
                 break;
             case LOADING:
-                fill.setColor(0xB83B1D6E);
-                ring.setColor(0xFFA970FF);
-                strokeWidth = 1.8f * density;
-                fgColor = 0xE6FFFFFF;
+                fgColor = COLOR_LOADING;
                 break;
             case ERROR:
-                fill.setColor(0xCC7A1C1C);
-                ring.setColor(0xFFFF6B6B);
-                strokeWidth = 1.8f * density;
-                fgColor = 0xFFFFFFFF;
+                fgColor = COLOR_ERROR;
                 break;
             case OFF:
             default:
-                fill.setColor(0x80000000);
-                ring.setColor(0x59FFFFFF);
-                strokeWidth = 1.2f * density;
-                fgColor = 0x99FFFFFF;
+                fgColor = COLOR_OFF;
+                nextShadowColor = SHADOW_COLOR_MUTED;
                 break;
         }
 
-        float bgRadius = Math.max(1f, outerRadius - strokeWidth / 2f);
-        canvas.drawCircle(cx, cy, bgRadius, fill);
-
-        ring.setStrokeWidth(strokeWidth);
-        canvas.drawCircle(cx, cy, bgRadius, ring);
-
-        if (state.visual == ToggleButtonState.Visual.DOWNLOADING && state.progress > 0) {
-            arcRect.set(cx - bgRadius, cy - bgRadius, cx + bgRadius, cy + bgRadius);
-            float sweep = Math.min(360f, Math.max(12f, state.progress * 3.6f));
-            canvas.drawArc(arcRect, -90f, sweep, false, arc);
-        }
-
-        if (isPressed()) {
-            canvas.drawCircle(cx, cy, bgRadius, pressed);
-        }
-
-        if (state.visual == ToggleButtonState.Visual.DOWNLOADING && state.progress >= 0) {
-            String pctText = state.progress + "%";
-            float sizePx = pctText.length() >= 3
-                    ? outerRadius * 0.54f
-                    : outerRadius * 0.64f;
-            text.setColor(fgColor);
-            text.setTextSize(sizePx);
-            Paint.FontMetrics fm = text.getFontMetrics();
-            float baseline = cy - (fm.ascent + fm.descent) / 2f;
-            canvas.drawText(pctText, cx, baseline, text);
-            return;
-        }
-
         if (state.icon != null) {
-            float iconSize = outerRadius * 1.20f;
+            float iconSize = outerRadius * 1.25f;
             float u = iconSize / 24f;
             float left = cx - iconSize / 2f;
             float top = cy - iconSize / 2f;
             icon.setColor(fgColor);
-            icon.setStrokeWidth(Math.max(1.1f * density, 1.85f * u));
+            if (iconShadowColor != nextShadowColor) {
+                iconShadowColor = nextShadowColor;
+                icon.setShadowLayer(shadowRadius, 0f, shadowDy, iconShadowColor);
+            }
+            icon.setStrokeWidth(Math.max(1.2f * density, 1.9f * u));
             if (state.icon == ToggleButtonState.Icon.DANMAKU) {
                 drawDanmakuIcon(canvas, left, top, u);
             } else if (state.icon == ToggleButtonState.Icon.TRANSCRIPTION) {

@@ -51,7 +51,7 @@ public final class ModelAssets {
     public static final Artifact SHERPA_AAR = new Artifact(
             "sherpa-onnx-static-link-onnxruntime-2.0.4.aar",
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar",
-            42_083_962L,
+            42_076_452L,
             "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
     );
 
@@ -59,7 +59,7 @@ public final class ModelAssets {
     public static final Artifact SILERO_VAD = new Artifact(
             "silero_vad.onnx",
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
-            643_537L,
+            643_854L,
             "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
     );
 
@@ -559,16 +559,10 @@ public final class ModelAssets {
         }
     }
 
-    static void validateContentLength(String fileName, long expectedSize, long contentLength) throws IOException {
-        if (expectedSize > 0 && contentLength >= 0 && contentLength != expectedSize) {
-            throw new IOException("Unexpected Content-Length for " + fileName
-                    + " (expected " + expectedSize + ", got " + contentLength + ")");
-        }
-    }
-
     /**
      * Streams {@code in} into {@code destTmp}, computing SHA-256 incrementally and aborting immediately if
-     * received bytes exceed {@code maxBytes} or cancellation is signalled.
+     * received bytes exceed {@code maxBytes} or cancellation is signalled. After EOF, enforces an exact
+     * byte-count match against {@code maxBytes} (when positive).
      */
     static String copyBoundedAndHash(
             InputStream in,
@@ -602,7 +596,25 @@ public final class ModelAssets {
             throw new IOException("Unexpected size for " + label
                     + " (expected " + maxBytes + ", got " + written + ")");
         }
+        if (callback != null && written != lastReport) {
+            callback.onBytes(written);
+        }
         return toHex(sha.digest());
+    }
+
+    static void downloadStreamAndVerify(
+            InputStream in,
+            File destTmp,
+            long expectedSize,
+            String expectedSha256,
+            String label,
+            AtomicBoolean cancelled,
+            BytesCallback callback) throws IOException {
+        String actualHash = copyBoundedAndHash(in, destTmp, expectedSize, label, cancelled, callback);
+        if (!expectedSha256.equalsIgnoreCase(actualHash)) {
+            throw new IOException("SHA-256 mismatch for " + label
+                    + " (expected " + expectedSha256 + ", got " + actualHash + ")");
+        }
     }
 
     private static void downloadAndVerify(
@@ -616,14 +628,12 @@ public final class ModelAssets {
             if (status != HttpURLConnection.HTTP_OK) {
                 throw new IOException("HTTP " + status + " downloading " + artifact.fileName);
             }
-            validateContentLength(artifact.fileName, artifact.sizeBytes, conn.getContentLengthLong());
-            String actualHash;
+            // Content-Length header is intentionally not validated: proxies/CDNs may omit or misreport it.
+            // Both the streaming byte ceiling and progress total stay pinned to artifact.sizeBytes.
             try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
-                actualHash = copyBoundedAndHash(in, destTmp, artifact.sizeBytes, artifact.fileName, cancelled, callback);
-            }
-            if (!artifact.sha256.equals(actualHash)) {
-                throw new IOException("SHA-256 mismatch for " + artifact.fileName
-                        + " (expected " + artifact.sha256 + ", got " + actualHash + ")");
+                downloadStreamAndVerify(
+                        in, destTmp, artifact.sizeBytes, artifact.sha256,
+                        artifact.fileName, cancelled, callback);
             }
         } finally {
             conn.disconnect();
