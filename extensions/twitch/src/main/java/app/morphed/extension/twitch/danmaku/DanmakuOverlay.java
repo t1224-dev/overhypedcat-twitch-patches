@@ -117,6 +117,12 @@ public final class DanmakuOverlay {
     };
 
     private final PatchSettings.Listener settingsListener = (key, on) -> {
+        if (PatchSettings.DANMAKU_EMOTES.equals(key)) {
+            App.onMain(() -> {
+                if (!destroyed && view != null) view.invalidate();
+            });
+            return;
+        }
         if (!PatchSettings.DANMAKU_CHAT.equals(key)) return;
         App.onMain(() -> {
             if (destroyed) return;
@@ -313,6 +319,7 @@ public final class DanmakuOverlay {
                 view.clearAll();
             } catch (Throwable ignored) {
             }
+            EmoteManager.pauseAnimations();
             try {
                 ViewParent parent = view.getParent();
                 if (parent instanceof ViewGroup) {

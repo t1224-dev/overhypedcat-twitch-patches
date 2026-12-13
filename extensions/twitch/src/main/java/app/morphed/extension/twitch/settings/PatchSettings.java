@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import app.morphed.extension.twitch.App;
+import app.morphed.extension.twitch.danmaku.DanmakuSettings;
 
 /**
  * The patches' switches: the ad blocker, song removal and the quality unlock (the video player's Options), kept
@@ -23,6 +24,12 @@ public final class PatchSettings {
     public static final String QUALITY_UNLOCK = "quality_unlock";
     public static final String HIGHEST_QUALITY = "highest_quality";
     public static final String DANMAKU_CHAT = "danmaku_chat";
+    public static final String DANMAKU_EMOTES = "danmaku_emotes";
+    static final String DANMAKU_TEXT_SCALE = "danmaku_text_scale";
+    static final String DANMAKU_SPEED = "danmaku_speed";
+    static final String DANMAKU_OPACITY = "danmaku_opacity";
+    static final String DANMAKU_MAX_LINES = "danmaku_max_lines";
+    static final String DANMAKU_AREA = "danmaku_area";
     public static final String LIVE_TRANSCRIPTION = "live_transcription";
     /** The Ear condom (a loudness limit on every stream's sound) and its limit in dB of full scale. */
     public static final String EAR_CONDOM = "ear_condom";
@@ -40,6 +47,12 @@ public final class PatchSettings {
     private static volatile boolean qualityUnlock = false; // on once a VPN server is added
     private static volatile boolean highestQuality = false;
     private static volatile boolean danmakuChat = true; // on unless switched off: the patch is the opt-in
+    private static volatile boolean danmakuEmotes = true; // 7TV/BTTV/FFZ emote images in danmaku
+    private static volatile int danmakuTextScale = DanmakuSettings.TEXT_SCALE_DEFAULT;
+    private static volatile int danmakuSpeed = DanmakuSettings.SPEED_DEFAULT;
+    private static volatile int danmakuOpacity = DanmakuSettings.OPACITY_DEFAULT;
+    private static volatile int danmakuMaxLines = DanmakuSettings.MAX_LINES_DEFAULT;
+    private static volatile int danmakuArea = DanmakuSettings.AREA_DEFAULT;
     private static volatile boolean liveTranscription = false; // off until switched on: first enable downloads model
     private static volatile boolean earCondom = false;
     private static volatile int earCondomDb = EAR_CONDOM_DEFAULT_DB;
@@ -61,6 +74,17 @@ public final class PatchSettings {
             qualityUnlock = preferences.getBoolean(QUALITY_UNLOCK, false);
             highestQuality = preferences.getBoolean(HIGHEST_QUALITY, false);
             danmakuChat = preferences.getBoolean(DANMAKU_CHAT, true);
+            danmakuEmotes = preferences.getBoolean(DANMAKU_EMOTES, true);
+            danmakuTextScale = DanmakuSettings.clampTextScale(
+                    preferences.getInt(DANMAKU_TEXT_SCALE, DanmakuSettings.TEXT_SCALE_DEFAULT));
+            danmakuSpeed = DanmakuSettings.clampSpeed(
+                    preferences.getInt(DANMAKU_SPEED, DanmakuSettings.SPEED_DEFAULT));
+            danmakuOpacity = DanmakuSettings.clampOpacity(
+                    preferences.getInt(DANMAKU_OPACITY, DanmakuSettings.OPACITY_DEFAULT));
+            danmakuMaxLines = DanmakuSettings.clampMaxLines(
+                    preferences.getInt(DANMAKU_MAX_LINES, DanmakuSettings.MAX_LINES_DEFAULT));
+            danmakuArea = DanmakuSettings.clampArea(
+                    preferences.getInt(DANMAKU_AREA, DanmakuSettings.AREA_DEFAULT));
             liveTranscription = preferences.getBoolean(LIVE_TRANSCRIPTION, false);
             earCondom = preferences.getBoolean(EAR_CONDOM, false);
             earCondomDb = preferences.getInt(EAR_CONDOM_DB, EAR_CONDOM_DEFAULT_DB);
@@ -125,6 +149,107 @@ public final class PatchSettings {
         return danmakuChat;
     }
 
+    /** Whether 7TV/BTTV/FFZ emotes are rendered as images in danmaku comments. */
+    public static boolean danmakuEmotes() {
+        load();
+        return danmakuEmotes;
+    }
+
+    public static int danmakuTextScale() {
+        load();
+        return danmakuTextScale;
+    }
+
+    public static void setDanmakuTextScale(int percent) {
+        setDanmakuTextScale(percent, true);
+    }
+
+    public static void setDanmakuTextScale(int percent, boolean persist) {
+        load();
+        int clamped = DanmakuSettings.clampTextScale(percent);
+        danmakuTextScale = clamped;
+        if (persist) {
+            Context context = App.application();
+            if (context != null) preferences(context).edit().putInt(DANMAKU_TEXT_SCALE, clamped).apply();
+        }
+    }
+
+    public static int danmakuSpeed() {
+        load();
+        return danmakuSpeed;
+    }
+
+    public static void setDanmakuSpeed(int percent) {
+        setDanmakuSpeed(percent, true);
+    }
+
+    public static void setDanmakuSpeed(int percent, boolean persist) {
+        load();
+        int clamped = DanmakuSettings.clampSpeed(percent);
+        danmakuSpeed = clamped;
+        if (persist) {
+            Context context = App.application();
+            if (context != null) preferences(context).edit().putInt(DANMAKU_SPEED, clamped).apply();
+        }
+    }
+
+    public static int danmakuOpacity() {
+        load();
+        return danmakuOpacity;
+    }
+
+    public static void setDanmakuOpacity(int percent) {
+        setDanmakuOpacity(percent, true);
+    }
+
+    public static void setDanmakuOpacity(int percent, boolean persist) {
+        load();
+        int clamped = DanmakuSettings.clampOpacity(percent);
+        danmakuOpacity = clamped;
+        if (persist) {
+            Context context = App.application();
+            if (context != null) preferences(context).edit().putInt(DANMAKU_OPACITY, clamped).apply();
+        }
+    }
+
+    public static int danmakuMaxLines() {
+        load();
+        return danmakuMaxLines;
+    }
+
+    public static void setDanmakuMaxLines(int lines) {
+        setDanmakuMaxLines(lines, true);
+    }
+
+    public static void setDanmakuMaxLines(int lines, boolean persist) {
+        load();
+        int clamped = DanmakuSettings.clampMaxLines(lines);
+        danmakuMaxLines = clamped;
+        if (persist) {
+            Context context = App.application();
+            if (context != null) preferences(context).edit().putInt(DANMAKU_MAX_LINES, clamped).apply();
+        }
+    }
+
+    public static int danmakuArea() {
+        load();
+        return danmakuArea;
+    }
+
+    public static void setDanmakuArea(int percent) {
+        setDanmakuArea(percent, true);
+    }
+
+    public static void setDanmakuArea(int percent, boolean persist) {
+        load();
+        int clamped = DanmakuSettings.clampArea(percent);
+        danmakuArea = clamped;
+        if (persist) {
+            Context context = App.application();
+            if (context != null) preferences(context).edit().putInt(DANMAKU_AREA, clamped).apply();
+        }
+    }
+
     /** Whether live Japanese speech transcription subtitles are shown over live streams. */
     public static boolean liveTranscription() {
         load();
@@ -158,6 +283,7 @@ public final class PatchSettings {
             case QUALITY_UNLOCK: return qualityUnlock();
             case HIGHEST_QUALITY: return highestQuality();
             case DANMAKU_CHAT: return danmakuChat();
+            case DANMAKU_EMOTES: return danmakuEmotes();
             case LIVE_TRANSCRIPTION: return liveTranscription();
             case EAR_CONDOM: return earCondom();
             default: throw new IllegalArgumentException(key);
@@ -193,6 +319,7 @@ public final class PatchSettings {
             case QUALITY_UNLOCK: qualityUnlock = on; break;
             case HIGHEST_QUALITY: highestQuality = on; break;
             case DANMAKU_CHAT: danmakuChat = on; break;
+            case DANMAKU_EMOTES: danmakuEmotes = on; break;
             case LIVE_TRANSCRIPTION: liveTranscription = on; break;
             case EAR_CONDOM: earCondom = on; break;
             default: throw new IllegalArgumentException(key);
@@ -228,6 +355,12 @@ public final class PatchSettings {
         watching = null;
         earCondom = false;
         danmakuChat = true;
+        danmakuEmotes = true;
+        danmakuTextScale = DanmakuSettings.TEXT_SCALE_DEFAULT;
+        danmakuSpeed = DanmakuSettings.SPEED_DEFAULT;
+        danmakuOpacity = DanmakuSettings.OPACITY_DEFAULT;
+        danmakuMaxLines = DanmakuSettings.MAX_LINES_DEFAULT;
+        danmakuArea = DanmakuSettings.AREA_DEFAULT;
         liveTranscription = false;
         earCondomDb = EAR_CONDOM_DEFAULT_DB;
         loaded = true;

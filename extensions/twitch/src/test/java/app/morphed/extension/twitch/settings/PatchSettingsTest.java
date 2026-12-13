@@ -90,4 +90,55 @@ public class PatchSettingsTest {
             PatchSettings.removeListener(listener);
         }
     }
+
+    @Test
+    public void danmakuEmotesAndSlidersDefaultClampAndPersistInMemory() {
+        PatchSettings.setForTest(true, false);
+        assertTrue("emotes default on", PatchSettings.danmakuEmotes());
+        assertTrue(PatchSettings.get(PatchSettings.DANMAKU_EMOTES));
+        assertEquals(100, PatchSettings.danmakuTextScale());
+        assertEquals(100, PatchSettings.danmakuSpeed());
+        assertEquals(100, PatchSettings.danmakuOpacity());
+        assertEquals(12, PatchSettings.danmakuMaxLines());
+        assertEquals(75, PatchSettings.danmakuArea());
+
+        List<String> told = new ArrayList<>();
+        PatchSettings.Listener listener = (key, on) -> told.add(key + "=" + on);
+        PatchSettings.addListener(listener);
+        try {
+            PatchSettings.set(PatchSettings.DANMAKU_EMOTES, false);
+            assertFalse(PatchSettings.danmakuEmotes());
+            PatchSettings.set(PatchSettings.DANMAKU_EMOTES, true);
+            assertTrue(PatchSettings.danmakuEmotes());
+            assertEquals("[danmaku_emotes=false, danmaku_emotes=true]", told.toString());
+        } finally {
+            PatchSettings.removeListener(listener);
+        }
+
+        PatchSettings.setDanmakuTextScale(999);
+        assertEquals(160, PatchSettings.danmakuTextScale());
+        PatchSettings.setDanmakuSpeed(10);
+        assertEquals(50, PatchSettings.danmakuSpeed());
+        PatchSettings.setDanmakuOpacity(53);
+        assertEquals(55, PatchSettings.danmakuOpacity());
+        PatchSettings.setDanmakuMaxLines(0);
+        assertEquals(1, PatchSettings.danmakuMaxLines());
+        PatchSettings.setDanmakuArea(200);
+        assertEquals(100, PatchSettings.danmakuArea());
+
+        // Non-persisting preview updates apply immediately in memory; persisting commit keeps the value.
+        PatchSettings.setDanmakuTextScale(125, false);
+        assertEquals(125, PatchSettings.danmakuTextScale());
+        PatchSettings.setDanmakuTextScale(125, true);
+        assertEquals(125, PatchSettings.danmakuTextScale());
+
+        PatchSettings.setDanmakuSpeed(150, false);
+        assertEquals(150, PatchSettings.danmakuSpeed());
+        PatchSettings.setDanmakuOpacity(80, false);
+        assertEquals(80, PatchSettings.danmakuOpacity());
+        PatchSettings.setDanmakuMaxLines(8, false);
+        assertEquals(8, PatchSettings.danmakuMaxLines());
+        PatchSettings.setDanmakuArea(50, false);
+        assertEquals(50, PatchSettings.danmakuArea());
+    }
 }

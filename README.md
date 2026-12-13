@@ -26,20 +26,30 @@ lock and a few player options.
 - **Highest quality.** Every stream starts at its highest quality instead of Auto; a quality picked by hand
   afterwards stays.
 - **Danmaku chat.** Live chat flows across the video as comments, niconico style, switched in the
-  video player's Options or directly via an on-screen circular toggle button (**弾**) that appears
+  video player's Options or directly via an on-screen icon-only circular toggle button that appears
   with the player controls (above the mute/fullscreen buttons) and hides automatically when the
   controls or Options sheet hide/open. Both switches stay in sync. The chat is read anonymously over
   Twitch IRC (no account, nothing is posted), so it works logged out. Live streams only; VOD chat
   replay is not shown. Deleted messages and timed-out users' comments are removed.
+  - **7TV / BTTV / FFZ emotes.** On by default (switchable under **Patches**), resolves channel and
+    global emotes from the public 7TV, BetterTTV, and FrankerFaceZ APIs using the channel's IRC
+    `room-id` (priority: channel over global, 7TV > BTTV > FFZ). Renders static and animated
+    (WEBP/GIF) emotes inline alongside text, including 7TV zero-width emote stacking, with bounded
+    memory/disk caching and instant plain-text fallback while images download in the background.
+  - **Display settings.** Under **Patches** (shown while Danmaku chat is on), sliders adjust
+    **Text size** (60%–160%, default 100%; emote height tracks text size), **Scroll speed**
+    (0.5x–2.0x, default 1.0x = 7 s crossing), **Opacity** (20%–100%, default 100%), **Max lines**
+    (1–20, default 12), and **Display area** (top 25%–100% of video height, default 75%). Changes
+    persist across launches and take effect immediately.
   To keep the original Twitch installed next to the patched copy, also apply Morphe's universal
   **Clone app** patch (it changes the package name, by default to `tv.twitch.android.app.morphe`;
   turn on its *Update permissions* and *Update providers* options) and this bundle's
   **Twitch-Next app name** patch, which names the copy "Twitch-Next" on the launcher. The clone
   has its own data and login; push notifications, App Links and Play billing may not work in it.
 - **Live transcription.** Local on-device Japanese speech-to-text subtitles for live streams (prototype),
-  switched in the video player's Options under **Patches** or directly via an on-screen circular toggle
-  button (**字**) that appears with the player controls (also showing download percentage ring, loading,
-  and error state) and stays synced with the Options switch. Taps the player's decoded audio directly (no
+  switched in the video player's Options under **Patches** or directly via an on-screen icon-only
+  circular toggle button that appears with the player controls (also showing download percentage ring,
+  loading, and error state) and stays synced with the Options switch. Taps the player's decoded audio directly (no
   microphone permission or screen capture needed) and shows the latest two finalized subtitle lines at the
   bottom of the visible video area (hidden while the Options sheet is open). Off by default; switching it
   on for the first time downloads ~210 MB of SHA-256-verified files (sherpa-onnx v2.0.4 native runtime,
@@ -58,9 +68,9 @@ lock and a few player options.
   which the app says when it next starts.
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.1.2](https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/tag/v1.1.2)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;11 patches total
+> **[v4.8.0](https://github.com/Overhypedcat/overhypedcat-twitch-patches/releases/tag/v4.8.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;8 patches total
 <details open>
-<summary>Twitch&nbsp;&nbsp;•&nbsp;&nbsp;11 patches</summary>
+<summary>Twitch&nbsp;&nbsp;•&nbsp;&nbsp;8 patches</summary>
 <br>
 
 **Package name:** `tv.twitch.android.app`
@@ -75,14 +85,11 @@ lock and a few player options.
 | [Block ad servers](#block-ad-servers) | Blocks Twitch's banner, display and feed ads (edge.ads.twitch.tv) and its tracking servers inside the app. |  |
 | [Block client-side ads](#block-client-side-ads) | Makes the app treat every ad eligibility check like a Turbo viewer, so it never starts the ads it plays itself (a black screen while their ad server is blocked). |  |
 | [Block stream ads](#block-stream-ads) | Replaces ad-laden live playlists with ad-free ones from other player types, and strips ad segments when no clean playlist exists. |  |
-| [Danmaku chat](#danmaku-chat) | Shows live chat as comments that flow across the video, like niconico. Switched in the video player's Options, under Patches. The chat is read anonymously over Twitch IRC, so it works logged out and never posts anything. |  |
 | [Highest quality](#highest-quality) | Adds a Highest quality switch to the video player's Options: with it on, every stream starts at its highest quality instead of Auto. A quality chosen afterwards stays as chosen. |  |
-| [Live transcription](#live-transcription) | Transcribes live Japanese stream audio locally on-device (sherpa-onnx + ReazonSpeech) and shows the latest two subtitle lines at the bottom of the video. Switched in the video player's Options, under Patches (downloads ~210 MB on first enable). |  |
 | [Patch settings](#patch-settings) | Adds a Patch settings group to the app's Settings (VPN servers for the quality unlock, and Debug mode: a live log window and a log file in Downloads), and the patches' switches to the video player's Options. |  |
 | [Patch switches in the vertical view](#patch-switches-in-the-vertical-view) | Adds a Patches row to the video player's Options in the vertical view, which opens the patches' switches (the vertical view's Options can't hold them itself). |  |
 | [Quality unlock](#quality-unlock) | Unlocks the higher qualities (1440p) Twitch offers only in some countries: a stream's playlist is also asked for through your WireGuard VPN server, and when it offers more, that stream plays through the VPN. Nothing else in the app uses it. Servers are added in Settings, Patch settings. |  |
 | [Song removal](#song-removal) | Takes the songs a streamer plays out of the stream's sound (Shazam names the song, its clean copy comes from YouTube, and it is subtracted live), and adds the Ear condom, a limit on how loud the stream's sound gets. Both are switched in the video player's Options. |  |
-| [Twitch-Next app name](#twitch-next-app-name) | Names the app "Twitch-Next" on the launcher, so it can be told from the original Twitch when both are installed (with Morphe's Clone app patch). |  |
 
 </details>
 
@@ -125,8 +132,8 @@ video player is Amazon IVS, whose classes the extension compiles against through
   qualities) is also asked for through the tunnel; when it offers more, that stream's requests go through it, and
   the ad blocker asks for that stream's ad-free copies through it too. A stream that gained nothing is asked again
   after 5 minutes (1 minute after a failure).
-- **Player UI.** The screen lock, song pill, on-screen quick-toggle buttons (**弾** for Danmaku chat,
-  **字** for Live transcription; each shown only when its patch is included, hidden while the Options
+- **Player UI.** The screen lock, song pill, on-screen quick-toggle icon buttons (for Danmaku chat
+  and Live transcription; each shown only when its patch is included, hidden while the Options
   sheet is open, and consuming touches only inside the button bounds) and Options switches are added
   into Twitch's React Native and native player controls, found by their test ids and resource ids. They
   follow the controls on every frame.

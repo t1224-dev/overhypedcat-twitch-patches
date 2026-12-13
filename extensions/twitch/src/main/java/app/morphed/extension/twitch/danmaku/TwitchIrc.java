@@ -20,23 +20,30 @@ public final class TwitchIrc {
         public final String text;
         /** The sender's chosen name color (0xRRGGBB), or -1 when they have none. */
         public final int color;
+        /** Numeric Twitch room-id from PRIVMSG tags, or null if absent. */
+        public final String roomId;
 
         Message(String id, String login, String displayName, String text, int color) {
+            this(id, login, displayName, text, color, null);
+        }
+
+        Message(String id, String login, String displayName, String text, int color, String roomId) {
             this.id = id;
             this.login = login;
             this.displayName = displayName;
             this.text = text;
             this.color = color;
+            this.roomId = roomId;
         }
     }
 
     /** What a line asks the overlay to do; most lines ask for nothing. */
     public static final class Event {
-        public enum Kind { NONE, MESSAGE, DELETE_MESSAGE, CLEAR_USER, PING, RECONNECT }
+        public enum Kind { NONE, MESSAGE, DELETE_MESSAGE, CLEAR_USER, PING, RECONNECT, ROOM_STATE }
 
         public final Kind kind;
         public final Message message;
-        /** For DELETE_MESSAGE the message id, for CLEAR_USER the login whose messages go. */
+        /** For DELETE_MESSAGE the message id, for CLEAR_USER the login, for ROOM_STATE the room-id. */
         public final String target;
 
         private Event(Kind kind, Message message, String target) {
@@ -116,8 +123,14 @@ public final class TwitchIrc {
                 String displayName = tags.get("display-name");
                 if (displayName == null || displayName.isEmpty()) displayName = login;
                 return new Event(Event.Kind.MESSAGE,
-                        new Message(tags.get("id"), login, displayName, text, color(tags.get("color"))),
+                        new Message(tags.get("id"), login, displayName, text,
+                                color(tags.get("color")), validRoomId(tags.get("room-id"))),
                         null);
+            }
+            case "ROOMSTATE": {
+                String roomId = validRoomId(tags.get("room-id"));
+                return roomId == null ? Event.none()
+                        : new Event(Event.Kind.ROOM_STATE, null, roomId);
             }
             case "CLEARMSG": {
                 String id = tags.get("target-msg-id");
@@ -172,6 +185,18 @@ public final class TwitchIrc {
         } catch (NumberFormatException e) {
             return -1;
         }
+    }
+
+    /** Numeric Twitch room-id from IRC tags (digits only), or null. */
+    static String validRoomId(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 20) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9') return null;
+        }
+        return trimmed;
     }
 
     /** A channel name as IRC wants it: lowercase login characters only, or null. */
