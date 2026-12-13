@@ -24,6 +24,8 @@ import java.lang.ref.WeakReference;
 import app.morphed.extension.twitch.App;
 import app.morphed.extension.twitch.Included;
 import app.morphed.extension.twitch.Messages;
+import app.morphed.extension.twitch.danmaku.DanmakuSettings;
+import app.morphed.extension.twitch.danmaku.EmoteManager;
 import app.morphed.extension.twitch.musicfilter.SongRemoval;
 import app.morphed.extension.twitch.adblock.AdBlockStatus;
 import app.morphed.extension.twitch.musicfilter.StatusWords;
@@ -431,13 +433,48 @@ public final class PlayerOptionsSection {
             section.addView(row(activity, theme, side, "Highest quality", PatchSettings.HIGHEST_QUALITY, null, rowLook));
         }
         TextView danmakuStatus = status(activity, theme);
+        TextView danmakuEmotesStatus = status(activity, theme);
+        LinearLayout danmakuBlock = new LinearLayout(activity);
+        danmakuBlock.setOrientation(LinearLayout.VERTICAL);
+        danmakuBlock.addView(row(activity, theme, side, "7TV / BTTV / FFZ emotes",
+                PatchSettings.DANMAKU_EMOTES, danmakuEmotesStatus, rowLook));
+        danmakuBlock.addView(danmakuSlider(activity, theme, side, "Text size",
+                DanmakuSettings.TEXT_SCALE_MIN, DanmakuSettings.TEXT_SCALE_MAX, DanmakuSettings.TEXT_SCALE_STEP,
+                PatchSettings.danmakuTextScale(),
+                DanmakuSettings::formatTextScale,
+                PatchSettings::setDanmakuTextScale));
+        danmakuBlock.addView(danmakuSlider(activity, theme, side, "Scroll speed",
+                DanmakuSettings.SPEED_MIN, DanmakuSettings.SPEED_MAX, DanmakuSettings.SPEED_STEP,
+                PatchSettings.danmakuSpeed(),
+                DanmakuSettings::formatSpeed,
+                PatchSettings::setDanmakuSpeed));
+        danmakuBlock.addView(danmakuSlider(activity, theme, side, "Opacity",
+                DanmakuSettings.OPACITY_MIN, DanmakuSettings.OPACITY_MAX, DanmakuSettings.OPACITY_STEP,
+                PatchSettings.danmakuOpacity(),
+                DanmakuSettings::formatOpacity,
+                PatchSettings::setDanmakuOpacity));
+        danmakuBlock.addView(danmakuSlider(activity, theme, side, "Max lines",
+                DanmakuSettings.MAX_LINES_MIN, DanmakuSettings.MAX_LINES_MAX, DanmakuSettings.MAX_LINES_STEP,
+                PatchSettings.danmakuMaxLines(),
+                DanmakuSettings::formatMaxLines,
+                PatchSettings::setDanmakuMaxLines));
+        danmakuBlock.addView(danmakuSlider(activity, theme, side, "Display area",
+                DanmakuSettings.AREA_MIN, DanmakuSettings.AREA_MAX, DanmakuSettings.AREA_STEP,
+                PatchSettings.danmakuArea(),
+                DanmakuSettings::formatArea,
+                PatchSettings::setDanmakuArea));
         if (Included.danmakuChat()) {
             section.addView(row(activity, theme, side, "Danmaku chat", PatchSettings.DANMAKU_CHAT, danmakuStatus, rowLook));
+            section.addView(danmakuBlock);
         }
         Runnable showDanmaku = () -> {
             boolean on = PatchSettings.danmakuChat();
             String text = on ? app.morphed.extension.twitch.danmaku.DanmakuChat.status() : null;
             show(danmakuStatus, text == null || text.isEmpty() ? null : text, false, theme);
+            String emoteText = on && PatchSettings.danmakuEmotes() ? EmoteManager.status() : null;
+            show(danmakuEmotesStatus, emoteText == null || emoteText.isEmpty() ? null : emoteText, false, theme);
+            danmakuBlock.setVisibility(on && Included.danmakuChat() ? View.VISIBLE : View.GONE);
+            relayout(section);
         };
         showDanmaku.run();
 
@@ -559,6 +596,7 @@ public final class PlayerOptionsSection {
                 PatchSettings.addListener(settingsListener);
                 showSong.run(); // (what changed while it was away, and its countdown going again)
                 showAd.run();
+                showDanmaku.run();
                 showTranscribe.run();
             }
 
@@ -648,6 +686,73 @@ public final class PlayerOptionsSection {
             return new SongLines(StatusWords.counting(words, problemEndsAt, nowMs), detail.equals(words) ? null : detail,
                     StatusWords.nextTick(problemEndsAt, nowMs));
         }
+    }
+
+    @FunctionalInterface
+    private interface SliderSetter {
+        void set(int value, boolean persist);
+    }
+
+    private static View danmakuSlider(Context context, Theme theme, int side, String title,
+                                      int min, int max, int step, int initialValue,
+                                      java.util.function.IntFunction<String> format,
+                                      SliderSetter onValue) {
+        LinearLayout block = new LinearLayout(context);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(side, theme.dp(2), side, theme.dp(6));
+
+        LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView label = new TextView(context);
+        label.setText(title);
+        label.setTextColor(theme.secondary);
+        label.setTextSize(13);
+        label.setTypeface(TwitchFonts.regular(context));
+        header.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        TextView valueText = status(context, theme);
+        valueText.setTextSize(13);
+        valueText.setPadding(theme.dp(8), 0, 0, 0);
+        valueText.setMaxLines(1);
+        valueText.setEllipsize(null);
+        valueText.setTextColor(theme.text);
+        valueText.setText(format.apply(initialValue));
+        header.addView(valueText);
+        block.addView(header);
+
+        android.widget.SeekBar bar = new android.widget.SeekBar(context);
+        bar.setMax(DanmakuSettings.steps(min, max, step));
+        bar.setProgress(DanmakuSettings.progressOf(initialValue, min, max, step));
+        bar.setProgressTintList(ColorStateList.valueOf(0xFFA970FF));
+        bar.setThumbTintList(ColorStateList.valueOf(0xFF5C16C5));
+        bar.setContentDescription(title);
+        boolean[] tracking = {false};
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar seekBar, int progress, boolean fromUser) {
+                int value = DanmakuSettings.valueOf(progress, min, max, step);
+                valueText.setText(format.apply(value));
+                if (fromUser) onValue.set(value, !tracking[0]);
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar seekBar) {
+                tracking[0] = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar seekBar) {
+                tracking[0] = false;
+                int value = DanmakuSettings.valueOf(seekBar.getProgress(), min, max, step);
+                onValue.set(value, true);
+                DebugLog.log("Player Options: Danmaku " + title + " " + format.apply(value));
+            }
+        });
+        block.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return block;
     }
 
     private static TextView status(Context context, Theme theme) {

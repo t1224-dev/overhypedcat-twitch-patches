@@ -10,7 +10,7 @@ public class TwitchIrcTest {
     public void parsesTaggedMessage() {
         TwitchIrc.Event event = TwitchIrc.parse(
                 "@badge-info=;badges=moderator/1;color=#FF0000;display-name=Some\\sUser;"
-                        + "emotes=25:0-4;id=abc-123;mod=1 :someuser!someuser@someuser.tmi.twitch.tv "
+                        + "emotes=25:0-4;id=abc-123;mod=1;room-id=71092938 :someuser!someuser@someuser.tmi.twitch.tv "
                         + "PRIVMSG #channel :Kappa hello: world",
                 "channel");
         assertEquals(TwitchIrc.Event.Kind.MESSAGE, event.kind);
@@ -19,6 +19,7 @@ public class TwitchIrcTest {
         assertEquals("Some User", event.message.displayName);
         assertEquals("Kappa hello: world", event.message.text);
         assertEquals(0xFF0000, event.message.color);
+        assertEquals("71092938", event.message.roomId);
     }
 
     @Test
@@ -66,6 +67,23 @@ public class TwitchIrcTest {
                 TwitchIrc.parse("PING :tmi.twitch.tv", "channel").kind);
         assertEquals(TwitchIrc.Event.Kind.RECONNECT,
                 TwitchIrc.parse(":tmi.twitch.tv RECONNECT", "channel").kind);
+    }
+
+    @Test
+    public void parsesRoomStateRoomId() {
+        TwitchIrc.Event event = TwitchIrc.parse(
+                "@emote-only=0;followers-only=1440;r9k=0;room-id=71092938;slow=0;subs-only=0 "
+                        + ":tmi.twitch.tv ROOMSTATE #xqc",
+                "xqc");
+        assertEquals(TwitchIrc.Event.Kind.ROOM_STATE, event.kind);
+        assertEquals("71092938", event.target);
+
+        assertEquals(TwitchIrc.Event.Kind.NONE, TwitchIrc.parse(
+                "@room-id=71092938 :tmi.twitch.tv ROOMSTATE #other", "xqc").kind);
+        assertEquals(TwitchIrc.Event.Kind.NONE, TwitchIrc.parse(
+                "@room-id=abc :tmi.twitch.tv ROOMSTATE #xqc", "xqc").kind);
+        assertEquals(TwitchIrc.Event.Kind.NONE, TwitchIrc.parse(
+                "@slow=0 :tmi.twitch.tv ROOMSTATE #xqc", "xqc").kind);
     }
 
     @Test

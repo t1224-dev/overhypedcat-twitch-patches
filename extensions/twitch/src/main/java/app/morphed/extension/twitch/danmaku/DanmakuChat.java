@@ -49,8 +49,38 @@ public final class DanmakuChat {
     private static Thread thread;
     private static SSLSocket socket;
     private static volatile String status = "";
+    private static volatile String currentChannel;
+    private static volatile String currentRoomId;
 
     private DanmakuChat() {
+    }
+
+    /** The channel currently connected/wanted, or null. */
+    public static String currentChannel() {
+        return currentChannel;
+    }
+
+    /** The numeric Twitch room-id learned from ROOMSTATE/PRIVMSG for the active channel, or null. */
+    public static String currentRoomId() {
+        return currentRoomId;
+    }
+
+    /** For unit tests: sets active channel and room-id without opening a socket. */
+    static void setCurrentForTest(String channel, String roomId) {
+        synchronized (LOCK) {
+            wantedChannel = channel;
+            currentChannel = channel;
+            currentRoomId = roomId;
+        }
+    }
+
+    private static boolean setRoomIdIfCurrent(String channel, String roomId) {
+        synchronized (LOCK) {
+            if (!channel.equals(wantedChannel)) return false;
+            if (roomId.equals(currentRoomId)) return false;
+            currentRoomId = roomId;
+            return true;
+        }
     }
 
     public static void addListener(Listener listener) {
@@ -77,16 +107,33 @@ public final class DanmakuChat {
             if (Included.danmakuChat() && PatchSettings.danmakuChat() && Watching.active()) {
                 channel = TwitchIrc.channelName(PatchSettings.watchingChannel());
             }
+            boolean unchanged = false;
+            boolean startThread = false;
             synchronized (LOCK) {
-                if (channel == null ? wantedChannel == null : channel.equals(wantedChannel)) return;
-                wantedChannel = channel;
-                closeSocketLocked();
-                if (channel != null && (thread == null || !thread.isAlive())) {
-                    thread = new Thread(DanmakuChat::run, "TwitchMorphed-danmaku");
-                    thread.setDaemon(true);
-                    thread.start();
+                if (channel == null ? wantedChannel == null : channel.equals(wantedChannel)) {
+                    unchanged = true;
+                } else {
+                    wantedChannel = channel;
+                    currentChannel = channel;
+                    currentRoomId = null;
+                    closeSocketLocked();
+                    startThread = channel != null && (thread == null || !thread.isAlive());
+                    status = channel == null ? "" : "Joining #" + channel + "…";
                 }
-                status = channel == null ? "" : "Joining #" + channel + "…";
+            }
+            if (unchanged) {
+                if (channel != null) EmoteManager.maybeRetry();
+                return;
+            }
+            EmoteManager.onChannelChanged(channel);
+            if (startThread) {
+                synchronized (LOCK) {
+                    if (channel.equals(wantedChannel) && (thread == null || !thread.isAlive())) {
+                        thread = new Thread(DanmakuChat::run, "TwitchMorphed-danmaku");
+                        thread.setDaemon(true);
+                        thread.start();
+                    }
+                }
             }
         } catch (Throwable t) {
             Log.e(App.TAG, "Danmaku chat sync failed", t);
@@ -98,9 +145,12 @@ public final class DanmakuChat {
         try {
             synchronized (LOCK) {
                 wantedChannel = null;
+                currentChannel = null;
+                currentRoomId = null;
                 status = "";
                 closeSocketLocked();
             }
+            EmoteManager.onChannelChanged(null);
         } catch (Throwable t) {
             Log.e(App.TAG, "Danmaku chat stop failed", t);
             DebugLog.log("PROBLEM Danmaku chat stop: " + t);
@@ -190,7 +240,19 @@ public final class DanmakuChat {
                         break;
                     case RECONNECT:
                         return; // the run loop rejoins
+                    case ROOM_STATE:
+                        if (event.target != null && setRoomIdIfCurrent(channel, event.target)) {
+                            DebugLog.log("Danmaku: room-id for #" + channel + " = " + event.target);
+                            EmoteManager.onRoomId(channel, event.target);
+                        }
+                        break;
                     case MESSAGE:
+                        if (currentRoomId == null && event.message != null && event.message.roomId != null
+                                && setRoomIdIfCurrent(channel, event.message.roomId)) {
+                            DebugLog.log("Danmaku: room-id (from PRIVMSG) for #" + channel
+                                    + " = " + event.message.roomId);
+                            EmoteManager.onRoomId(channel, event.message.roomId);
+                        }
                         for (Listener listener : LISTENERS) {
                             try {
                                 listener.onMessage(event.message);
