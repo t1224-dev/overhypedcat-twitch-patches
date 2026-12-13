@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.2...v1.2.0) (2026-12-13)
+
+### New Features
+
+* **twitch:** danmaku 7TV/BTTV/FFZ emotes and settings sliders ([c2c74ec](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/c2c74ec69c2766afaba553cca02c6316a96245fe))
+
 ## [1.1.2](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.1...v1.1.2) (2026-12-12)
 
 ### Bug Fixes

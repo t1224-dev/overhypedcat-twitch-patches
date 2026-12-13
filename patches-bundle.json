@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-12T15:00:03",
-  "description": "## [1.1.2](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.1...v1.1.2) (2026-12-12)\n\n### Bug Fixes\n\n* **twitch:** icon-only toggles and correct download sizes ([5747bff](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/5747bff0388a54f3fa0d3c64ad6b6ad987d67b95))",
-  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.1.2/patches-1.1.2.mpp",
+  "created_at": "2026-12-13T13:01:49",
+  "description": "## [1.2.0](https://github.com/t1224-dev/overhypedcat-twitch-patches/compare/v1.1.2...v1.2.0) (2026-12-13)\n\n### New Features\n\n* **twitch:** danmaku 7TV/BTTV/FFZ emotes and settings sliders ([c2c74ec](https://github.com/t1224-dev/overhypedcat-twitch-patches/commit/c2c74ec69c2766afaba553cca02c6316a96245fe))",
+  "download_url": "https://github.com/t1224-dev/overhypedcat-twitch-patches/releases/download/v1.2.0/patches-1.2.0.mpp",
   "signature_download_url": "",
-  "version": "1.1.2"
+  "version": "1.2.0"
 }
